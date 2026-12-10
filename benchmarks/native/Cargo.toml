@@ -1,0 +1,21 @@
+[package]
+name = "grs-codec-native-bench"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+grs-codec = { path = "../..", features = ["simd512"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+fgf = { version = "=4.4.0", default-features = false }
+
+[[bench]]
+name = "native_competitors"
+harness = false
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1
