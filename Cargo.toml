@@ -1,0 +1,62 @@
+[package]
+name = "grs-codec"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT"
+repository = "https://github.com/nanithefkuc/grs-codec"
+description = "Generalized Reed–Solomon encoding and bounded-distance decoding over finite fields"
+readme = "README.md"
+categories = ["mathematics", "algorithms", "encoding", "no-std"]
+keywords = ["reed-solomon", "erasure-coding", "error-correction", "finite-field", "simd"]
+# Package the library, tests, benchmarks, examples, and release documents.
+# Cargo also includes the manifest, lockfile, and generated package metadata.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/benches/**",
+    "/examples/**",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
+
+[features]
+default = ["std", "simd"]
+std = ["fgf/std", "butterfly-fft/std", "linear-code/std", "poly-ring/std", "structmat/std", "key-equation-engine/std", "gfm?/std"]
+simd = ["std", "fgf/simd", "butterfly-fft/simd", "linear-code/simd", "poly-ring/simd", "key-equation-engine/simd", "gfm?/simd"]
+simd512 = ["simd", "fgf/simd512", "butterfly-fft/simd512", "linear-code/simd512", "key-equation-engine/simd512"]
+matrix = ["linear-code/matrix", "dep:gfm"]
+
+[dependencies]
+fgf = { version = "=4.4.0", default-features = false, features = ["alloc"] }
+butterfly-fft = { version = "=2.0.6", default-features = false }
+gfm = { version = "=2.2.2", default-features = false, optional = true }
+linear-code = { version = "=0.1.0", default-features = false }
+poly-ring = { version = "=2.2.0", default-features = false }
+structmat = { version = "=1.0.2", default-features = false }
+key-equation-engine = { version = "=0.1.0", default-features = false }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+gf256 = { version = "0.3", features = ["rs"] }
+reed-solomon = "0.2.1"
+reed-solomon-erasure = { version = "6.0.0", features = ["simd-accel"] }
+reed-solomon-simd = "3.1.0"
+reed-solomon-turbo = "0.1.1"
+
+[[bench]]
+name = "codec"
+harness = false
+
+[[bench]]
+name = "competitors"
+harness = false
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -1,0 +1,179 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v0]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: lint, doc, deps, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just validate lint
+      - run: just validate deps
+      - run: just validate doc
+      - run: just validate features
+
+  api:
+    name: stable public surface
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-09-30
+          targets: aarch64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-public-api@0.52.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just validate api
+
+  cross:
+    name: cross-compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu, wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just validate cross
+
+  msrv:
+    name: minimum supported rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just validate msrv
+
+  deps:
+    name: dependency tree shape
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: default features carry exactly the six ecosystem layers
+        run: |
+          cargo tree --depth 1 -e normal --prefix none --format '{p}' \
+            | tail -n +2 | awk '{print $1}' | sort > deps.txt
+          diff <(printf '%s\n' butterfly-fft fgf key-equation-engine linear-code poly-ring structmat) deps.txt
+      - name: no-default-features carries the same six layers
+        run: |
+          cargo tree --depth 1 -e normal --no-default-features --prefix none --format '{p}' \
+            | tail -n +2 | awk '{print $1}' | sort > deps-core.txt
+          diff <(printf '%s\n' butterfly-fft fgf key-equation-engine linear-code poly-ring structmat) deps-core.txt
+      - name: matrix adds exactly gfm
+        run: |
+          cargo tree --depth 1 -e normal --no-default-features --features matrix --prefix none --format '{p}' \
+            | tail -n +2 | awk '{print $1}' | sort > deps-matrix.txt
+          diff <(printf '%s\n' butterfly-fft fgf gfm key-equation-engine linear-code poly-ring structmat) deps-matrix.txt
+
+  backends:
+    name: forced backend panel
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        backend: [v3_gfni_crypto, v3, v2, scalar]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --all-features
+        env:
+          SIMD_BACKEND: ${{ matrix.backend }}
+
+  coverage-shard:
+    name: coverage shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [native, v3_gfni_crypto]
+    env:
+      SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
+      SDE_SHA256: 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
+      - name: runner CPU
+        run: |
+          lscpu | grep 'Model name' || true
+          for flag in avx2 gfni vaes avx512f avx512bw avx512vl; do
+            if grep -qw "$flag" /proc/cpuinfo; then echo "$flag: yes"; else echo "$flag: no"; fi
+          done
+      - name: install Intel SDE
+        if: matrix.shard != 'native'
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors "$SDE_URL" -o "$RUNNER_TEMP/sde.tar.xz"
+          echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/sde"
+          tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP/sde" --strip-components=1
+          echo "SDE_PATH=$RUNNER_TEMP/sde" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$GITHUB_WORKSPACE/.github/scripts/sde-runner.sh" >> "$GITHUB_ENV"
+      - name: emulated tier executes
+        if: matrix.shard != 'native'
+        run: >
+          SIMD_BACKEND=${{ matrix.shard }} GRS_CODEC_REQUIRE_TIER=${{ matrix.shard }}
+          just test --test backend -- --nocapture
+      - run: just _cover-shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}/
+          if-no-files-found: error
+          retention-days: 3
+
+  cover:
+    name: coverage gate (>=95%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: coverage-shard
+    if: always()
+    steps:
+      - name: every shard succeeded
+        run: test '${{ needs.coverage-shard.result }}' = success
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+      - run: just _cover-merge

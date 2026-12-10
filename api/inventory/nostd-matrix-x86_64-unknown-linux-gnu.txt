@@ -1,0 +1,324 @@
+pub mod grs_codec
+pub mod grs_codec::batch
+pub enum grs_codec::batch::ColumnStatus
+pub grs_codec::batch::ColumnStatus::Decoded(grs_codec::decode::DecodeReport)
+pub grs_codec::batch::ColumnStatus::Failed(grs_codec::error::Error)
+pub grs_codec::batch::ColumnStatus::NotProcessed
+impl core::clone::Clone for grs_codec::batch::ColumnStatus
+pub fn grs_codec::batch::ColumnStatus::clone(&self) -> Self
+impl core::clone::TrivialClone for grs_codec::batch::ColumnStatus
+impl core::cmp::Eq for grs_codec::batch::ColumnStatus
+pub fn grs_codec::batch::ColumnStatus::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for grs_codec::batch::ColumnStatus
+pub fn grs_codec::batch::ColumnStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for grs_codec::batch::ColumnStatus
+pub fn grs_codec::batch::ColumnStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for grs_codec::batch::ColumnStatus
+impl core::marker::StructuralPartialEq for grs_codec::batch::ColumnStatus
+impl core::marker::Freeze for grs_codec::batch::ColumnStatus
+impl core::marker::Send for grs_codec::batch::ColumnStatus
+impl core::marker::Sync for grs_codec::batch::ColumnStatus
+impl core::marker::Unpin for grs_codec::batch::ColumnStatus
+impl core::marker::UnsafeUnpin for grs_codec::batch::ColumnStatus
+impl core::panic::unwind_safe::RefUnwindSafe for grs_codec::batch::ColumnStatus
+impl core::panic::unwind_safe::UnwindSafe for grs_codec::batch::ColumnStatus
+pub struct grs_codec::batch::BatchWorkspace<F: fgf::field::FieldBuffer>
+impl<F: fgf::field::FieldBuffer> grs_codec::batch::BatchWorkspace<F>
+pub fn grs_codec::batch::BatchWorkspace<F>::new(&grs_codec::code::GrsCode<F>) -> core::result::Result<Self, grs_codec::error::Error>
+pub fn grs_codec::batch::BatchWorkspace<F>::recovery_failed_columns(&self) -> impl core::iter::traits::iterator::Iterator<Item = usize> + '_
+pub fn grs_codec::batch::BatchWorkspace<F>::uses_additive_recovery(&self) -> bool
+impl<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer> grs_codec::batch::BatchWorkspace<F>
+pub fn grs_codec::batch::BatchWorkspace<F>::new_binary(&grs_codec::code::GrsCode<F>) -> core::result::Result<Self, grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> core::fmt::Debug for grs_codec::batch::BatchWorkspace<F>
+pub fn grs_codec::batch::BatchWorkspace<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F> core::marker::Freeze for grs_codec::batch::BatchWorkspace<F> where grs_codec::encode::Workspace<F>: core::marker::Freeze, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Freeze + core::marker::Freeze, core::option::Option<CachedRecovery<F>>: core::marker::Freeze, core::option::Option<CachedCleanScreen<F>>: core::marker::Freeze, core::option::Option<fn(&grs_codec::code::GrsCode<F>, &[bool]) -> core::option::Option<alloc::boxed::Box<dyn AdditiveRecovery<F>>>>: core::marker::Freeze
+impl<F> core::marker::Send for grs_codec::batch::BatchWorkspace<F> where grs_codec::encode::Workspace<F>: core::marker::Send, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Send + core::marker::Send, core::option::Option<CachedRecovery<F>>: core::marker::Send, core::option::Option<CachedCleanScreen<F>>: core::marker::Send, core::option::Option<fn(&grs_codec::code::GrsCode<F>, &[bool]) -> core::option::Option<alloc::boxed::Box<dyn AdditiveRecovery<F>>>>: core::marker::Send
+impl<F> core::marker::Sync for grs_codec::batch::BatchWorkspace<F> where grs_codec::encode::Workspace<F>: core::marker::Sync, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Sync + core::marker::Sync, core::option::Option<CachedRecovery<F>>: core::marker::Sync, core::option::Option<CachedCleanScreen<F>>: core::marker::Sync, core::option::Option<fn(&grs_codec::code::GrsCode<F>, &[bool]) -> core::option::Option<alloc::boxed::Box<dyn AdditiveRecovery<F>>>>: core::marker::Sync
+impl<F> core::marker::Unpin for grs_codec::batch::BatchWorkspace<F> where grs_codec::encode::Workspace<F>: core::marker::Unpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Unpin + core::marker::Unpin, core::option::Option<CachedRecovery<F>>: core::marker::Unpin, core::option::Option<CachedCleanScreen<F>>: core::marker::Unpin, core::option::Option<fn(&grs_codec::code::GrsCode<F>, &[bool]) -> core::option::Option<alloc::boxed::Box<dyn AdditiveRecovery<F>>>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for grs_codec::batch::BatchWorkspace<F> where grs_codec::encode::Workspace<F>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::UnsafeUnpin + core::marker::UnsafeUnpin, core::option::Option<CachedRecovery<F>>: core::marker::UnsafeUnpin, core::option::Option<CachedCleanScreen<F>>: core::marker::UnsafeUnpin, core::option::Option<fn(&grs_codec::code::GrsCode<F>, &[bool]) -> core::option::Option<alloc::boxed::Box<dyn AdditiveRecovery<F>>>>: core::marker::UnsafeUnpin
+impl<F> !core::panic::unwind_safe::RefUnwindSafe for grs_codec::batch::BatchWorkspace<F>
+impl<F> !core::panic::unwind_safe::UnwindSafe for grs_codec::batch::BatchWorkspace<F>
+pub struct grs_codec::batch::ShardEncoder<'a, F: fgf::field::FieldBuffer>
+impl<'a, F: fgf::field::FieldBuffer> grs_codec::batch::ShardEncoder<'a, F>
+pub fn grs_codec::batch::ShardEncoder<'a, F>::code(&self) -> &grs_codec::code::GrsCode<F>
+pub fn grs_codec::batch::ShardEncoder<'a, F>::encode_into(&self, &[&[u8]], &mut [&mut [u8]])
+pub fn grs_codec::batch::ShardEncoder<'a, F>::encode_parity_contiguous_into(&self, &[&[u8]], &mut [u8])
+pub fn grs_codec::batch::ShardEncoder<'a, F>::encode_parity_into(&self, &[&[u8]], &mut [&mut [u8]])
+pub fn grs_codec::batch::ShardEncoder<'a, F>::new<E>(&'a E) -> core::result::Result<Self, grs_codec::error::Error> where E: linear_code::code::Encoder<Code = grs_codec::code::GrsCode<F>, Workspace = grs_codec::encode::Workspace<F>, Error = grs_codec::error::Error>
+pub fn grs_codec::batch::ShardEncoder<'a, F>::parity_rows(&self) -> &[usize]
+pub fn grs_codec::batch::ShardEncoder<'a, F>::uses_additive_fft(&self) -> bool
+impl<'a, F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer> grs_codec::batch::ShardEncoder<'a, F>
+pub fn grs_codec::batch::ShardEncoder<'a, F>::new_binary<E>(&'a E) -> core::result::Result<Self, grs_codec::error::Error> where E: linear_code::code::Encoder<Code = grs_codec::code::GrsCode<F>, Workspace = grs_codec::encode::Workspace<F>, Error = grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> core::fmt::Debug for grs_codec::batch::ShardEncoder<'_, F>
+pub fn grs_codec::batch::ShardEncoder<'_, F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a, F> core::marker::Freeze for grs_codec::batch::ShardEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Freeze, fgf::ops::coefficient::CoeffMatrix<F>: core::marker::Freeze, alloc::vec::Vec<fgf::ops::coefficient::CoeffVec<F>>: core::marker::Freeze, core::option::Option<alloc::boxed::Box<dyn AdditiveParity<F>>>: core::marker::Freeze
+impl<'a, F> core::marker::Send for grs_codec::batch::ShardEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Send, fgf::ops::coefficient::CoeffMatrix<F>: core::marker::Send, alloc::vec::Vec<fgf::ops::coefficient::CoeffVec<F>>: core::marker::Send, core::option::Option<alloc::boxed::Box<dyn AdditiveParity<F>>>: core::marker::Send
+impl<'a, F> core::marker::Sync for grs_codec::batch::ShardEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Sync, fgf::ops::coefficient::CoeffMatrix<F>: core::marker::Sync, alloc::vec::Vec<fgf::ops::coefficient::CoeffVec<F>>: core::marker::Sync, core::option::Option<alloc::boxed::Box<dyn AdditiveParity<F>>>: core::marker::Sync
+impl<'a, F> core::marker::Unpin for grs_codec::batch::ShardEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Unpin, fgf::ops::coefficient::CoeffMatrix<F>: core::marker::Unpin, alloc::vec::Vec<fgf::ops::coefficient::CoeffVec<F>>: core::marker::Unpin, core::option::Option<alloc::boxed::Box<dyn AdditiveParity<F>>>: core::marker::Unpin
+impl<'a, F> core::marker::UnsafeUnpin for grs_codec::batch::ShardEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::UnsafeUnpin, fgf::ops::coefficient::CoeffMatrix<F>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::ops::coefficient::CoeffVec<F>>: core::marker::UnsafeUnpin, core::option::Option<alloc::boxed::Box<dyn AdditiveParity<F>>>: core::marker::UnsafeUnpin
+impl<'a, F> !core::panic::unwind_safe::RefUnwindSafe for grs_codec::batch::ShardEncoder<'a, F>
+impl<'a, F> !core::panic::unwind_safe::UnwindSafe for grs_codec::batch::ShardEncoder<'a, F>
+pub struct grs_codec::batch::ShardRecoveryReport
+pub grs_codec::batch::ShardRecoveryReport::failed_columns: usize
+pub grs_codec::batch::ShardRecoveryReport::filled: usize
+impl core::clone::Clone for grs_codec::batch::ShardRecoveryReport
+pub fn grs_codec::batch::ShardRecoveryReport::clone(&self) -> Self
+impl core::clone::TrivialClone for grs_codec::batch::ShardRecoveryReport
+impl core::cmp::Eq for grs_codec::batch::ShardRecoveryReport
+pub fn grs_codec::batch::ShardRecoveryReport::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for grs_codec::batch::ShardRecoveryReport
+pub fn grs_codec::batch::ShardRecoveryReport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for grs_codec::batch::ShardRecoveryReport
+pub fn grs_codec::batch::ShardRecoveryReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for grs_codec::batch::ShardRecoveryReport
+impl core::marker::StructuralPartialEq for grs_codec::batch::ShardRecoveryReport
+impl core::marker::Freeze for grs_codec::batch::ShardRecoveryReport
+impl core::marker::Send for grs_codec::batch::ShardRecoveryReport
+impl core::marker::Sync for grs_codec::batch::ShardRecoveryReport
+impl core::marker::Unpin for grs_codec::batch::ShardRecoveryReport
+impl core::marker::UnsafeUnpin for grs_codec::batch::ShardRecoveryReport
+impl core::panic::unwind_safe::RefUnwindSafe for grs_codec::batch::ShardRecoveryReport
+impl core::panic::unwind_safe::UnwindSafe for grs_codec::batch::ShardRecoveryReport
+pub mod grs_codec::code
+pub enum grs_codec::code::ProjectivePoint<F: fgf::field::Field>
+pub grs_codec::code::ProjectivePoint::Finite(fgf::field::Elem<F>)
+pub grs_codec::code::ProjectivePoint::Infinity
+impl<F: core::fmt::Debug + fgf::field::Field> core::fmt::Debug for grs_codec::code::ProjectivePoint<F>
+pub fn grs_codec::code::ProjectivePoint<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F: fgf::field::Field> core::clone::Clone for grs_codec::code::ProjectivePoint<F>
+pub fn grs_codec::code::ProjectivePoint<F>::clone(&self) -> Self
+impl<F: fgf::field::Field> core::cmp::Eq for grs_codec::code::ProjectivePoint<F>
+impl<F: fgf::field::Field> core::cmp::Ord for grs_codec::code::ProjectivePoint<F>
+pub fn grs_codec::code::ProjectivePoint<F>::cmp(&self, &Self) -> core::cmp::Ordering
+impl<F: fgf::field::Field> core::cmp::PartialEq for grs_codec::code::ProjectivePoint<F>
+pub fn grs_codec::code::ProjectivePoint<F>::eq(&self, &Self) -> bool
+impl<F: fgf::field::Field> core::cmp::PartialOrd for grs_codec::code::ProjectivePoint<F>
+pub fn grs_codec::code::ProjectivePoint<F>::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl<F: fgf::field::Field> core::marker::Copy for grs_codec::code::ProjectivePoint<F>
+impl<F> core::marker::Freeze for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::marker::Freeze
+impl<F> core::marker::Send for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::marker::Send
+impl<F> core::marker::Sync for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::marker::Sync
+impl<F> core::marker::Unpin for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for grs_codec::code::ProjectivePoint<F> where fgf::field::Elem<F>: core::panic::unwind_safe::UnwindSafe
+pub struct grs_codec::code::GrsCode<F: fgf::field::Field>
+impl<F: fgf::field::Field> grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::consecutive_checks(usize, usize, fgf::field::Elem<F>, u128) -> core::result::Result<Self, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::cyclic(usize, usize, fgf::field::Elem<F>, u128) -> core::result::Result<Self, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::from_cauchy(&structmat::cauchy::descriptor::Cauchy<F>) -> core::result::Result<Self, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::indexed(usize, usize, bool) -> Self
+pub fn grs_codec::code::GrsCode<F>::infinity(&self) -> core::option::Option<usize>
+pub fn grs_codec::code::GrsCode<F>::multipliers(&self) -> &[fgf::field::Elem<F>]
+pub fn grs_codec::code::GrsCode<F>::new(alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>, alloc::vec::Vec<fgf::field::Elem<F>>, usize) -> core::result::Result<Self, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::ordinary(alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>, usize) -> core::result::Result<Self, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::points(&self) -> &[grs_codec::code::ProjectivePoint<F>]
+impl<F: fgf::field::Field> grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::dual(&self) -> linear_code::code::Closure<Self>
+pub fn grs_codec::code::GrsCode<F>::permute(&self, &[usize]) -> (Self, linear_code::operations::CoordinateMap)
+pub fn grs_codec::code::GrsCode<F>::puncture(&self, &[usize]) -> (linear_code::code::Closure<Self>, linear_code::operations::CoordinateMap)
+pub fn grs_codec::code::GrsCode<F>::shorten(&self, &[usize]) -> (linear_code::code::Closure<Self>, linear_code::operations::CoordinateMap)
+impl<F: fgf::field::FieldBuffer> grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::coefficient_encoder(&self) -> grs_codec::encode::CoefficientEncoder<'_, F>
+pub fn grs_codec::code::GrsCode<F>::extract_coefficients_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<(), grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::systematic(&self, &[usize]) -> core::result::Result<grs_codec::encode::SystematicEncoder<'_, F>, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::workspace(&self) -> core::result::Result<grs_codec::encode::Workspace<F>, grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::decode_shards_into(&self, &[&[u8]], &[usize], &mut [&mut [u8]], &mut [grs_codec::batch::ColumnStatus], &mut grs_codec::batch::BatchWorkspace<F>) -> core::result::Result<(), grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::recovery_plan(&self, &[usize], bool) -> core::result::Result<grs_codec::recover::RecoveryPlan<'_, F>, grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::to_dense(&self) -> core::result::Result<linear_code::matrix::dense::DenseCode<F>, grs_codec::error::Error>
+impl<F: core::clone::Clone + fgf::field::Field> core::clone::Clone for grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::clone(&self) -> Self
+impl<F: core::fmt::Debug + fgf::field::Field> core::fmt::Debug for grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F: fgf::field::Field> linear_code::code::Code for grs_codec::code::GrsCode<F>
+pub type grs_codec::code::GrsCode<F>::Field = F
+pub fn grs_codec::code::GrsCode<F>::length(&self) -> usize
+impl<F: fgf::field::Field> linear_code::code::Dimension for grs_codec::code::GrsCode<F>
+pub fn grs_codec::code::GrsCode<F>::dimension(&self) -> usize
+impl<F: fgf::field::FieldBuffer> linear_code::code::Membership for grs_codec::code::GrsCode<F>
+pub type grs_codec::code::GrsCode<F>::Error = grs_codec::error::Error
+pub type grs_codec::code::GrsCode<F>::Workspace = grs_codec::encode::Workspace<F>
+pub fn grs_codec::code::GrsCode<F>::contains(&self, &[fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<bool, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::membership_workspace(&self) -> core::result::Result<Self::Workspace, grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> linear_code::decode::ErasureDecoder for grs_codec::code::GrsCode<F>
+pub type grs_codec::code::GrsCode<F>::Code = grs_codec::code::GrsCode<F>
+pub type grs_codec::code::GrsCode<F>::Error = grs_codec::error::Error
+pub type grs_codec::code::GrsCode<F>::Report = grs_codec::recover::RecoveryReport
+pub type grs_codec::code::GrsCode<F>::Workspace = grs_codec::encode::Workspace<F>
+pub fn grs_codec::code::GrsCode<F>::code(&self) -> &Self
+pub fn grs_codec::code::GrsCode<F>::erasure_workspace(&self) -> core::result::Result<grs_codec::encode::Workspace<F>, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::recover_into(&self, &[fgf::field::Elem<F>], &[usize], &mut [fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<grs_codec::recover::RecoveryReport, grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> linear_code::decode::UniqueDecoder for grs_codec::code::GrsCode<F>
+pub type grs_codec::code::GrsCode<F>::Code = grs_codec::code::GrsCode<F>
+pub type grs_codec::code::GrsCode<F>::Error = grs_codec::error::Error
+pub type grs_codec::code::GrsCode<F>::Report = grs_codec::decode::DecodeReport
+pub type grs_codec::code::GrsCode<F>::Workspace = grs_codec::encode::Workspace<F>
+pub fn grs_codec::code::GrsCode<F>::code(&self) -> &Self
+pub fn grs_codec::code::GrsCode<F>::decode_into(&self, &[fgf::field::Elem<F>], &[usize], &mut [fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<grs_codec::decode::DecodeReport, grs_codec::error::Error>
+pub fn grs_codec::code::GrsCode<F>::decode_workspace(&self) -> core::result::Result<grs_codec::encode::Workspace<F>, grs_codec::error::Error>
+impl<F> core::marker::Freeze for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::marker::Freeze, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Freeze
+impl<F> core::marker::Send for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::marker::Send, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Send
+impl<F> core::marker::Sync for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::marker::Sync, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Sync
+impl<F> core::marker::Unpin for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::marker::Unpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for grs_codec::code::GrsCode<F> where alloc::vec::Vec<grs_codec::code::ProjectivePoint<F>>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::UnwindSafe
+pub mod grs_codec::decode
+pub struct grs_codec::decode::DecodeReport
+pub grs_codec::decode::DecodeReport::erasures: usize
+pub grs_codec::decode::DecodeReport::errors: usize
+impl core::clone::Clone for grs_codec::decode::DecodeReport
+pub fn grs_codec::decode::DecodeReport::clone(&self) -> Self
+impl core::clone::TrivialClone for grs_codec::decode::DecodeReport
+impl core::cmp::Eq for grs_codec::decode::DecodeReport
+pub fn grs_codec::decode::DecodeReport::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for grs_codec::decode::DecodeReport
+pub fn grs_codec::decode::DecodeReport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for grs_codec::decode::DecodeReport
+pub fn grs_codec::decode::DecodeReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for grs_codec::decode::DecodeReport
+impl core::marker::StructuralPartialEq for grs_codec::decode::DecodeReport
+impl core::marker::Freeze for grs_codec::decode::DecodeReport
+impl core::marker::Send for grs_codec::decode::DecodeReport
+impl core::marker::Sync for grs_codec::decode::DecodeReport
+impl core::marker::Unpin for grs_codec::decode::DecodeReport
+impl core::marker::UnsafeUnpin for grs_codec::decode::DecodeReport
+impl core::panic::unwind_safe::RefUnwindSafe for grs_codec::decode::DecodeReport
+impl core::panic::unwind_safe::UnwindSafe for grs_codec::decode::DecodeReport
+pub mod grs_codec::encode
+pub struct grs_codec::encode::CoefficientEncoder<'a, F: fgf::field::FieldBuffer>
+impl<F: fgf::field::FieldBuffer> grs_codec::encode::CoefficientEncoder<'_, F>
+pub fn grs_codec::encode::CoefficientEncoder<'_, F>::extract_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<(), grs_codec::error::Error>
+impl<'a, F: core::fmt::Debug + fgf::field::FieldBuffer> core::fmt::Debug for grs_codec::encode::CoefficientEncoder<'a, F>
+pub fn grs_codec::encode::CoefficientEncoder<'a, F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F: fgf::field::FieldBuffer> linear_code::code::Encoder for grs_codec::encode::CoefficientEncoder<'_, F>
+pub type grs_codec::encode::CoefficientEncoder<'_, F>::Code = grs_codec::code::GrsCode<F>
+pub type grs_codec::encode::CoefficientEncoder<'_, F>::Error = grs_codec::error::Error
+pub type grs_codec::encode::CoefficientEncoder<'_, F>::Workspace = grs_codec::encode::Workspace<F>
+pub fn grs_codec::encode::CoefficientEncoder<'_, F>::code(&self) -> &Self::Code
+pub fn grs_codec::encode::CoefficientEncoder<'_, F>::encode_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>], &mut Self::Workspace) -> core::result::Result<(), grs_codec::error::Error>
+pub fn grs_codec::encode::CoefficientEncoder<'_, F>::encoder_workspace(&self) -> core::result::Result<Self::Workspace, grs_codec::error::Error>
+impl<'a, F> core::marker::Freeze for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Freeze
+impl<'a, F> core::marker::Send for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Send
+impl<'a, F> core::marker::Sync for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Sync
+impl<'a, F> core::marker::Unpin for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Unpin
+impl<'a, F> core::marker::UnsafeUnpin for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::UnsafeUnpin
+impl<'a, F> core::panic::unwind_safe::RefUnwindSafe for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::panic::unwind_safe::RefUnwindSafe
+impl<'a, F> core::panic::unwind_safe::UnwindSafe for grs_codec::encode::CoefficientEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::panic::unwind_safe::UnwindSafe
+pub struct grs_codec::encode::SystematicEncoder<'a, F: fgf::field::FieldBuffer>
+impl<'a, F: fgf::field::FieldBuffer> grs_codec::encode::SystematicEncoder<'a, F>
+pub fn grs_codec::encode::SystematicEncoder<'a, F>::extract_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>])
+pub fn grs_codec::encode::SystematicEncoder<'a, F>::information_set(&self) -> &[usize]
+pub fn grs_codec::encode::SystematicEncoder<'a, F>::verify_and_extract_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<(), grs_codec::error::Error>
+impl<'a, F: core::fmt::Debug + fgf::field::FieldBuffer> core::fmt::Debug for grs_codec::encode::SystematicEncoder<'a, F>
+pub fn grs_codec::encode::SystematicEncoder<'a, F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F: fgf::field::FieldBuffer> linear_code::code::Encoder for grs_codec::encode::SystematicEncoder<'_, F>
+pub type grs_codec::encode::SystematicEncoder<'_, F>::Code = grs_codec::code::GrsCode<F>
+pub type grs_codec::encode::SystematicEncoder<'_, F>::Error = grs_codec::error::Error
+pub type grs_codec::encode::SystematicEncoder<'_, F>::Workspace = grs_codec::encode::Workspace<F>
+pub fn grs_codec::encode::SystematicEncoder<'_, F>::code(&self) -> &Self::Code
+pub fn grs_codec::encode::SystematicEncoder<'_, F>::encode_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>], &mut Self::Workspace) -> core::result::Result<(), grs_codec::error::Error>
+pub fn grs_codec::encode::SystematicEncoder<'_, F>::encoder_workspace(&self) -> core::result::Result<Self::Workspace, grs_codec::error::Error>
+impl<'a, F> core::marker::Freeze for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Freeze, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Freeze, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::marker::Freeze, poly_ring::poly::dense::Polynomial<F>: core::marker::Freeze
+impl<'a, F> core::marker::Send for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Send, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Send, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::marker::Send, poly_ring::poly::dense::Polynomial<F>: core::marker::Send
+impl<'a, F> core::marker::Sync for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Sync, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Sync, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::marker::Sync, poly_ring::poly::dense::Polynomial<F>: core::marker::Sync
+impl<'a, F> core::marker::Unpin for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::Unpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Unpin, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::marker::Unpin, poly_ring::poly::dense::Polynomial<F>: core::marker::Unpin
+impl<'a, F> core::marker::UnsafeUnpin for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::UnsafeUnpin, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::marker::UnsafeUnpin, poly_ring::poly::dense::Polynomial<F>: core::marker::UnsafeUnpin
+impl<'a, F> core::panic::unwind_safe::RefUnwindSafe for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::panic::unwind_safe::RefUnwindSafe, poly_ring::poly::dense::Polynomial<F>: core::panic::unwind_safe::RefUnwindSafe
+impl<'a, F> core::panic::unwind_safe::UnwindSafe for grs_codec::encode::SystematicEncoder<'a, F> where &'a grs_codec::code::GrsCode<F>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::UnwindSafe, core::option::Option<poly_ring::eval::domain::EvaluationDomain<F>>: core::panic::unwind_safe::UnwindSafe, poly_ring::poly::dense::Polynomial<F>: core::panic::unwind_safe::UnwindSafe
+pub struct grs_codec::encode::Workspace<F: fgf::field::FieldBuffer>
+impl<F: fgf::field::FieldBuffer> grs_codec::encode::Workspace<F>
+pub fn grs_codec::encode::Workspace<F>::new(&grs_codec::code::GrsCode<F>) -> core::result::Result<Self, grs_codec::error::Error>
+impl<F: core::fmt::Debug + fgf::field::FieldBuffer> core::fmt::Debug for grs_codec::encode::Workspace<F>
+pub fn grs_codec::encode::Workspace<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F> core::marker::Freeze for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Freeze + core::marker::Freeze + core::marker::Freeze + core::marker::Freeze, poly_ring::eval::domain::DomainScratch<F>: core::marker::Freeze, poly_ring::eval::multipoint::MultipointScratch<F>: core::marker::Freeze, core::option::Option<BoundCode<F>>: core::marker::Freeze
+impl<F> core::marker::Send for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Send + core::marker::Send + core::marker::Send + core::marker::Send, poly_ring::eval::domain::DomainScratch<F>: core::marker::Send, poly_ring::eval::multipoint::MultipointScratch<F>: core::marker::Send, core::option::Option<BoundCode<F>>: core::marker::Send
+impl<F> core::marker::Sync for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Sync + core::marker::Sync + core::marker::Sync + core::marker::Sync, poly_ring::eval::domain::DomainScratch<F>: core::marker::Sync, poly_ring::eval::multipoint::MultipointScratch<F>: core::marker::Sync, core::option::Option<BoundCode<F>>: core::marker::Sync
+impl<F> core::marker::Unpin for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Unpin + core::marker::Unpin + core::marker::Unpin + core::marker::Unpin, poly_ring::eval::domain::DomainScratch<F>: core::marker::Unpin, poly_ring::eval::multipoint::MultipointScratch<F>: core::marker::Unpin, core::option::Option<BoundCode<F>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::UnsafeUnpin + core::marker::UnsafeUnpin + core::marker::UnsafeUnpin + core::marker::UnsafeUnpin, poly_ring::eval::domain::DomainScratch<F>: core::marker::UnsafeUnpin, poly_ring::eval::multipoint::MultipointScratch<F>: core::marker::UnsafeUnpin, core::option::Option<BoundCode<F>>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::RefUnwindSafe, poly_ring::eval::domain::DomainScratch<F>: core::panic::unwind_safe::RefUnwindSafe, poly_ring::eval::multipoint::MultipointScratch<F>: core::panic::unwind_safe::RefUnwindSafe, core::option::Option<BoundCode<F>>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for grs_codec::encode::Workspace<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::UnwindSafe + core::panic::unwind_safe::UnwindSafe + core::panic::unwind_safe::UnwindSafe + core::panic::unwind_safe::UnwindSafe, poly_ring::eval::domain::DomainScratch<F>: core::panic::unwind_safe::UnwindSafe, poly_ring::eval::multipoint::MultipointScratch<F>: core::panic::unwind_safe::UnwindSafe, core::option::Option<BoundCode<F>>: core::panic::unwind_safe::UnwindSafe
+pub mod grs_codec::error
+#[non_exhaustive] pub enum grs_codec::error::Error
+pub grs_codec::error::Error::Allocation
+pub grs_codec::error::Error::Allocation::context: &'static str
+pub grs_codec::error::Error::DuplicatePoint
+pub grs_codec::error::Error::DuplicatePoint::first: usize
+pub grs_codec::error::Error::DuplicatePoint::second: usize
+pub grs_codec::error::Error::InsufficientObservations
+pub grs_codec::error::Error::InsufficientObservations::available: usize
+pub grs_codec::error::Error::InsufficientObservations::required: usize
+pub grs_codec::error::Error::MatrixCapacity
+pub grs_codec::error::Error::NotCodeword
+pub grs_codec::error::Error::RootOrder
+pub grs_codec::error::Error::Undecodable
+pub grs_codec::error::Error::ZeroMultiplier
+pub grs_codec::error::Error::ZeroMultiplier::index: usize
+impl core::clone::Clone for grs_codec::error::Error
+pub fn grs_codec::error::Error::clone(&self) -> Self
+impl core::clone::TrivialClone for grs_codec::error::Error
+impl core::cmp::Eq for grs_codec::error::Error
+pub fn grs_codec::error::Error::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for grs_codec::error::Error
+pub fn grs_codec::error::Error::eq(&self, &Self) -> bool
+impl core::convert::From<poly_ring::error::AllocationError> for grs_codec::error::Error
+pub fn grs_codec::error::Error::from(poly_ring::error::AllocationError) -> Self
+impl core::convert::From<poly_ring::error::ArbitraryDomainError> for grs_codec::error::Error
+pub fn grs_codec::error::Error::from(poly_ring::error::ArbitraryDomainError) -> Self
+impl core::error::Error for grs_codec::error::Error
+impl core::fmt::Debug for grs_codec::error::Error
+pub fn grs_codec::error::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for grs_codec::error::Error
+pub fn grs_codec::error::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for grs_codec::error::Error
+impl core::marker::StructuralPartialEq for grs_codec::error::Error
+impl core::marker::Freeze for grs_codec::error::Error
+impl core::marker::Send for grs_codec::error::Error
+impl core::marker::Sync for grs_codec::error::Error
+impl core::marker::Unpin for grs_codec::error::Error
+impl core::marker::UnsafeUnpin for grs_codec::error::Error
+impl core::panic::unwind_safe::RefUnwindSafe for grs_codec::error::Error
+impl core::panic::unwind_safe::UnwindSafe for grs_codec::error::Error
+pub mod grs_codec::recover
+pub struct grs_codec::recover::RecoveryPlan<'a, F: fgf::field::FieldBuffer>
+impl<F: fgf::field::FieldBuffer> grs_codec::recover::RecoveryPlan<'_, F>
+pub fn grs_codec::recover::RecoveryPlan<'_, F>::code(&self) -> &grs_codec::code::GrsCode<F>
+pub fn grs_codec::recover::RecoveryPlan<'_, F>::information_set(&self) -> &[usize]
+pub fn grs_codec::recover::RecoveryPlan<'_, F>::recover_into(&self, &[fgf::field::Elem<F>], &mut [fgf::field::Elem<F>], &mut grs_codec::encode::Workspace<F>) -> core::result::Result<grs_codec::recover::RecoveryReport, grs_codec::error::Error>
+pub fn grs_codec::recover::RecoveryPlan<'_, F>::workspace(&self) -> core::result::Result<grs_codec::encode::Workspace<F>, grs_codec::error::Error>
+impl<F: fgf::field::FieldBuffer> grs_codec::recover::RecoveryPlan<'_, F>
+pub fn grs_codec::recover::RecoveryPlan<'_, F>::recover_missing_contiguous_into(&self, &[&[u8]], &mut [u8], &mut grs_codec::batch::BatchWorkspace<F>) -> core::result::Result<grs_codec::batch::ShardRecoveryReport, grs_codec::error::Error>
+pub fn grs_codec::recover::RecoveryPlan<'_, F>::recover_shards_into(&self, &[&[u8]], &mut [&mut [u8]], &mut grs_codec::batch::BatchWorkspace<F>) -> core::result::Result<grs_codec::batch::ShardRecoveryReport, grs_codec::error::Error>
+impl<'a, F: core::fmt::Debug + fgf::field::FieldBuffer> core::fmt::Debug for grs_codec::recover::RecoveryPlan<'a, F>
+pub fn grs_codec::recover::RecoveryPlan<'a, F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a, F> core::marker::Freeze for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::marker::Freeze
+impl<'a, F> core::marker::Send for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::marker::Send
+impl<'a, F> core::marker::Sync for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::marker::Sync
+impl<'a, F> core::marker::Unpin for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::marker::Unpin
+impl<'a, F> core::marker::UnsafeUnpin for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::marker::UnsafeUnpin
+impl<'a, F> core::panic::unwind_safe::RefUnwindSafe for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::panic::unwind_safe::RefUnwindSafe
+impl<'a, F> core::panic::unwind_safe::UnwindSafe for grs_codec::recover::RecoveryPlan<'a, F> where grs_codec::encode::SystematicEncoder<'a, F>: core::panic::unwind_safe::UnwindSafe
+pub struct grs_codec::recover::RecoveryReport
+pub grs_codec::recover::RecoveryReport::filled: usize
+impl core::clone::Clone for grs_codec::recover::RecoveryReport
+pub fn grs_codec::recover::RecoveryReport::clone(&self) -> Self
+impl core::clone::TrivialClone for grs_codec::recover::RecoveryReport
+impl core::cmp::Eq for grs_codec::recover::RecoveryReport
+pub fn grs_codec::recover::RecoveryReport::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for grs_codec::recover::RecoveryReport
+pub fn grs_codec::recover::RecoveryReport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for grs_codec::recover::RecoveryReport
+pub fn grs_codec::recover::RecoveryReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for grs_codec::recover::RecoveryReport
+impl core::marker::StructuralPartialEq for grs_codec::recover::RecoveryReport
+impl core::marker::Freeze for grs_codec::recover::RecoveryReport
+impl core::marker::Send for grs_codec::recover::RecoveryReport
+impl core::marker::Sync for grs_codec::recover::RecoveryReport
+impl core::marker::Unpin for grs_codec::recover::RecoveryReport
+impl core::marker::UnsafeUnpin for grs_codec::recover::RecoveryReport
+impl core::panic::unwind_safe::RefUnwindSafe for grs_codec::recover::RecoveryReport
+impl core::panic::unwind_safe::UnwindSafe for grs_codec::recover::RecoveryReport
+# external re-exports

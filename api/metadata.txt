@@ -1,0 +1,9 @@
+nightly nightly-2026-09-30
+rustdoc-json-format 61
+cargo-public-api 0.52.0 (-s: blanket impls omitted)
+rustdocflags -Z unstable-options --document-hidden-items
+targets x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu wasm32-unknown-unknown
+config portable --no-default-features
+config nostd-matrix --no-default-features --features matrix
+config default
+config all --no-default-features --features matrix,simd,simd512,std
