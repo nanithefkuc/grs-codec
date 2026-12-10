@@ -1,4 +1,5 @@
 /target
+/benchmarks/native/target
 /bench-records
 /coverage-*/
 __pycache__/
