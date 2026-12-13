@@ -57,6 +57,11 @@ harness = false
 lto = "thin"
 codegen-units = 1
 
+[profile.test]
+opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
