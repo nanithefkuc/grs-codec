@@ -130,6 +130,10 @@ bench MODE="help" *ARGS:
 api-update:
     @scripts/api.sh update
 
+# Advisory audit of open release-target Issues and PRs before cutting a release (U9).
+release-preflight VERSION BASE="":
+    @scripts/release-preflight.sh "{{VERSION}}" "{{BASE}}"
+
 # ── Private CI helpers (hidden from `just --list`) ───────────────────────────
 
 [private]
