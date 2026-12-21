@@ -10,7 +10,7 @@ publish = false
 [dev-dependencies]
 grs-codec = { path = "../..", features = ["simd512"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
-fgf = { version = "=4.4.0", default-features = false }
+fgf = { version = "4.5.0", default-features = false }
 
 [[bench]]
 name = "native_competitors"
