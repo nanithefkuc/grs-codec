@@ -438,3 +438,255 @@ fn additive_recovery_declines_and_dense_route_recovers() {
         .collect();
     recover(&GrsCode::<Gf16>::ordinary(points, 32).unwrap(), &[0, 9, 33]);
 }
+
+#[test]
+fn wide_dense_shard_routes_exceeding_source_stack_window_match_scalar() {
+    // Exercises multi-chunk `ChunkedMatrix` and `eval_gather_row` paths with
+    // k > 256 so every dense encode, screen, recover, and surplus-rejection
+    // fallback path runs across multiple source chunks.
+    let (k, parity, shard) = (260usize, 70usize, 4usize);
+    let n = k + parity;
+    let code = GrsCode::<Gf16>::indexed(n, k, false);
+    let info: Vec<usize> = (0..k).collect();
+    let systematic = code.systematic(&info).unwrap();
+    let encoder = ShardEncoder::new(&systematic).unwrap();
+    let sources: Vec<Vec<u8>> = (0..k).map(|r| bytes(r as u64 + 3, shard)).collect();
+    let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+
+    let mut encoded = vec![vec![0u8; shard]; n];
+    encoder.encode_into(
+        &refs,
+        &mut encoded
+            .iter_mut()
+            .map(Vec::as_mut_slice)
+            .collect::<Vec<_>>(),
+    );
+    let mut parities = vec![vec![0u8; shard]; parity];
+    encoder.encode_parity_into(
+        &refs,
+        &mut parities
+            .iter_mut()
+            .map(Vec::as_mut_slice)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(parities, encoded[k..]);
+    let mut parity_slab = vec![0u8; parity * shard];
+    encoder.encode_parity_contiguous_into(&refs, &mut parity_slab);
+    assert_eq!(parity_slab, encoded[k..].concat());
+
+    // Verify clean-column screen passes on column 0 and column 1.
+    let received: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+    let mut decoded = vec![vec![0u8; shard]; n];
+    let mut statuses = [ColumnStatus::NotProcessed; 2];
+    let mut ws = BatchWorkspace::new(&code).unwrap();
+    code.decode_shards_into(
+        &received,
+        &[],
+        &mut decoded
+            .iter_mut()
+            .map(Vec::as_mut_slice)
+            .collect::<Vec<_>>(),
+        &mut statuses,
+        &mut ws,
+    )
+    .unwrap();
+    assert_eq!(decoded, encoded);
+    assert_eq!(
+        statuses,
+        [ColumnStatus::Decoded(DecodeReport {
+            errors: 0,
+            erasures: 0,
+        }); 2]
+    );
+
+    // Dense recovery (checked and unchecked) plus surplus rejection fallback.
+    let erased = [0usize, 130, 265];
+    let plan = code.recovery_plan(&erased, true).unwrap();
+    let mut damaged = encoded.clone();
+    for &e in &erased {
+        damaged[e].fill(0xEE);
+    }
+    let recv_clean: Vec<&[u8]> = damaged.iter().map(Vec::as_slice).collect();
+    let mut out = vec![vec![0xAAu8; shard]; n];
+    let report = plan
+        .recover_shards_into(
+            &recv_clean,
+            &mut out.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>(),
+            &mut ws,
+        )
+        .unwrap();
+    assert_eq!(report.failed_columns, 0);
+    assert_eq!(out, encoded);
+
+    let mut missing_slab = vec![0xAAu8; erased.len() * shard];
+    let report = plan
+        .recover_missing_contiguous_into(&recv_clean, &mut missing_slab, &mut ws)
+        .unwrap();
+    assert_eq!(report.failed_columns, 0);
+    let expected_missing: Vec<u8> = erased.iter().flat_map(|&e| encoded[e].clone()).collect();
+    assert_eq!(missing_slab, expected_missing);
+
+    // Corrupt a non-erased surplus row in column 1 only to trigger multi-chunk fallback.
+    damaged[k + 6][2] ^= 0x55;
+    let recv_bad: Vec<&[u8]> = damaged.iter().map(Vec::as_slice).collect();
+    let mut out_bad = vec![vec![0xAAu8; shard]; n];
+    let report = plan
+        .recover_shards_into(
+            &recv_bad,
+            &mut out_bad
+                .iter_mut()
+                .map(Vec::as_mut_slice)
+                .collect::<Vec<_>>(),
+            &mut ws,
+        )
+        .unwrap();
+    assert_eq!(report.failed_columns, 1);
+    assert_eq!(ws.recovery_failed_columns().collect::<Vec<_>>(), [1]);
+    for (row, exp) in out_bad.iter().zip(&encoded) {
+        assert_eq!(&row[..2], &exp[..2]);
+        assert_eq!(&row[2..], &[0xAA, 0xAA]);
+    }
+    let mut slab_bad = vec![0xAAu8; erased.len() * shard];
+    let report = plan
+        .recover_missing_contiguous_into(&recv_bad, &mut slab_bad, &mut ws)
+        .unwrap();
+    assert_eq!(report.failed_columns, 1);
+    for (idx, &e) in erased.iter().enumerate() {
+        let base = idx * shard;
+        assert_eq!(&slab_bad[base..base + 2], &encoded[e][..2]);
+        assert_eq!(&slab_bad[base + 2..base + 4], &[0xAA, 0xAA]);
+    }
+
+    // Recover 68 erased rows (> 64) with k > 256 to hit multi-chunk tiled recovery.
+    let wide_erased: Vec<usize> = (0..68).collect();
+    let wide_plan = code.recovery_plan(&wide_erased, false).unwrap();
+    let mut wide_damaged = encoded.clone();
+    for &e in &wide_erased {
+        wide_damaged[e].fill(0xEE);
+    }
+    let wide_recv: Vec<&[u8]> = wide_damaged.iter().map(Vec::as_slice).collect();
+    let mut wide_out = vec![vec![0xAAu8; shard]; n];
+    wide_plan
+        .recover_shards_into(
+            &wide_recv,
+            &mut wide_out
+                .iter_mut()
+                .map(Vec::as_mut_slice)
+                .collect::<Vec<_>>(),
+            &mut ws,
+        )
+        .unwrap();
+    assert_eq!(wide_out, encoded);
+}
+
+#[test]
+fn syndrome_decoding_odd_char_multiple_of_p_and_miscorrection_rejection() {
+    // Exhaustive-style checks across odd-characteristic prime fields plus a
+    // wider code exercising odd-characteristic formal derivatives and
+    // beyond-radius rejection without scalar syndrome re-verification.
+    type F11 = FiniteField<11, 1>;
+    let code = GrsCode::<F11>::indexed(10, 4, false); // redundancy = 6, radius = 3
+    let clean = codeword(&code);
+    let mut ws = code.workspace().unwrap();
+    let mut out = vec![Elem::<F11>::ZERO; 10];
+    for errors in 1..=3usize {
+        let mut received = clean.clone();
+        for e in 0..errors {
+            received[e * 3] += Elem::<F11>::from_index((e as u128) + 2).unwrap();
+        }
+        let report = code.decode_into(&received, &[], &mut out, &mut ws).unwrap();
+        assert_eq!((report.errors, &out), (errors, &clean));
+    }
+    // Many corrupted words outside radius 3 must either fail cleanly leaving
+    // `out` untouched or return a valid codeword within distance <= 3.
+    let mut state = 0x1234_5678_9ABC_DEF1u64;
+    let mut rejected = 0usize;
+    for _ in 0..2000 {
+        let mut received = clean.clone();
+        for slot in &mut received {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *slot = Elem::<F11>::from_index(((state >> 32) as u128) % 11).unwrap();
+        }
+        let sentinel = vec![Elem::<F11>::from_index(9).unwrap(); 10];
+        let mut attempt = sentinel.clone();
+        match code.decode_into(&received, &[], &mut attempt, &mut ws) {
+            Err(Error::Undecodable) => {
+                assert_eq!(attempt, sentinel);
+                rejected += 1;
+            }
+            Ok(report) => {
+                let dist = attempt
+                    .iter()
+                    .zip(&received)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(dist <= 3 && report.errors <= 3);
+                // Re-check membership directly with Gao (erasing nothing? No,
+                // use `linear_code::code::Membership::contains`).
+                assert!(
+                    linear_code::code::Membership::contains(&code, &attempt, &mut ws).unwrap(),
+                    "decoded output must be a codeword"
+                );
+            }
+            Err(other) => panic!("unexpected error {other:?}"),
+        }
+    }
+    assert!(rejected > 0, "expected undecodable random words");
+
+    // Also test a small GF(2^8) code heavily with random received words to
+    // verify exact miscorrection rejection in characteristic 2.
+    let bin = GrsCode::<Gf256>::indexed(20, 12, false); // redundancy = 8, radius = 4
+    let bin_clean = codeword(&bin);
+    let mut bin_ws = bin.workspace().unwrap();
+    let mut bin_rejected = 0usize;
+    for _ in 0..2000 {
+        let mut received = bin_clean.clone();
+        for slot in &mut received {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *slot = Elem::<Gf256>::from_raw((state >> 56) as u8);
+        }
+        let sentinel = vec![Elem::<Gf256>::from_raw(0xCC); 20];
+        let mut attempt = sentinel.clone();
+        match bin.decode_into(&received, &[], &mut attempt, &mut bin_ws) {
+            Err(Error::Undecodable) => {
+                assert_eq!(attempt, sentinel);
+                bin_rejected += 1;
+            }
+            Ok(report) => {
+                let dist = attempt
+                    .iter()
+                    .zip(&received)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(dist <= 4 && report.errors <= 4);
+                assert!(
+                    linear_code::code::Membership::contains(&bin, &attempt, &mut bin_ws).unwrap(),
+                    "decoded binary output must be a codeword"
+                );
+            }
+            Err(other) => panic!("unexpected error {other:?}"),
+        }
+    }
+    assert!(bin_rejected > 0, "expected undecodable random binary words");
+
+    // Odd-characteristic case with a single error at position 0 and full
+    // radius (6 errors) where deg(Λ) = 6 over GF(3^?): use GF(13) with
+    // redundancy 10 (radius 5) to exercise multi-term odd-char derivative.
+    type F13 = FiniteField<13, 1>;
+    let code13 = GrsCode::<F13>::indexed(12, 2, false);
+    let clean13 = codeword(&code13);
+    let mut ws13 = code13.workspace().unwrap();
+    let mut received13 = clean13.clone();
+    for (idx, pos) in [0usize, 2, 5, 7, 11].into_iter().enumerate() {
+        received13[pos] += Elem::<F13>::from_index(idx as u128 + 1).unwrap();
+    }
+    let mut out13 = vec![Elem::<F13>::ZERO; 12];
+    let report13 = code13
+        .decode_into(&received13, &[], &mut out13, &mut ws13)
+        .unwrap();
+    assert_eq!((report13.errors, out13), (5, clean13));
+}

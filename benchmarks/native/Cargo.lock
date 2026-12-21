@@ -62,9 +62,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "butterfly-fft"
-version = "2.0.6"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3731cc111938add780eaa3db68302d0b180eb48f4e7a7fa1bac381e9e9727b32"
+checksum = "3ec44f55f89e5f2491c5c763df41a38089578103bddbe275c2936d826b8ea723"
 dependencies = [
  "archmage",
  "fgf",
@@ -192,9 +192,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "fgf"
-version = "4.4.0"
+version = "4.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "660ceb020c01c9be55e59e6b8d69d29a48199876b282fa9276426aa69c42a7c0"
+checksum = "f3e3884400f7113c1f0840868812bbe849378d649d3cb5ee2fc369b4f1095554"
 dependencies = [
  "archmage",
  "simdispatch",
@@ -207,10 +207,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
-name = "gfm"
-version = "2.2.2"
+name = "funcfield"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3df3395af09bed623c8c9598fc758212e35b1cc259f73823b8f8d32a4bb5a9a"
+checksum = "fedd81710e647abf9fc46bb582e6af0fc143a92d7e87b465d92ee41f78b32e9e"
+dependencies = [
+ "fgf",
+ "gfm",
+ "order-domain",
+ "poly-ring",
+ "polymat",
+]
+
+[[package]]
+name = "gfm"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "764ff6344e90161172f29d4f25e9df7799f323d9f52b611ed6578aeba87b8632"
 dependencies = [
  "fgf",
 ]
@@ -265,11 +278,13 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "key-equation-engine"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e66a4099984c170275fbbcf4a2798a8e8eae408bab93a0fa6f4341981a962ac2"
+checksum = "13ee6dbeaa0bcd2fa225091be72d7a2f9448cb26c381b33d208032b35e0843c5"
 dependencies = [
  "fgf",
+ "funcfield",
+ "gfm",
  "poly-ring",
 ]
 
@@ -281,9 +296,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "linear-code"
-version = "0.1.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "185723f81ddd0c0dbe2ce091dbd8b4ce00b690e100a70e825c75245a6d22776d"
+checksum = "dee9f6f8ff81d510ca6c6d14c1195f75d14a3e7815f69054908145a1446ee52c"
 dependencies = [
  "fgf",
  "gfm",
@@ -311,6 +326,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
+name = "order-domain"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d54332782940fbd0afa70e65e99f237ec8b3ce3f3eb422f113173e10cce6055"
+dependencies = [
+ "fgf",
+ "gfm",
+ "poly-ring",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,13 +348,23 @@ dependencies = [
 
 [[package]]
 name = "poly-ring"
-version = "2.2.0"
+version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8268218afd230f20d6efb5c599af4e2343fd85c1674b314cfb7a51d9a367615"
+checksum = "2a9cb5d5f4429c89743c6e22b58d37396af78b1ed321f1bac508fc4e95a78ef8"
 dependencies = [
  "butterfly-fft",
  "fgf",
  "gfm",
+]
+
+[[package]]
+name = "polymat"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfaf174b7186836a0604ab7ff4f9ec7d61c07d708b673c9f980ad635a658bf99"
+dependencies = [
+ "fgf",
+ "poly-ring",
 ]
 
 [[package]]
@@ -453,9 +489,9 @@ dependencies = [
 
 [[package]]
 name = "structmat"
-version = "1.0.2"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad03ae5db7e58fb4afe4b46e04f9f27df74d110105adffc7a1557c3b82e155a4"
+checksum = "e2d90f2cb130a8defd1a5211d7c8ef4766bc4bbb24ba290381365af7683f5ba5"
 dependencies = [
  "fgf",
  "gfm",

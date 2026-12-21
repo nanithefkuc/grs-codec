@@ -42,11 +42,46 @@ pub struct ShardRecoveryReport {
     pub failed_columns: usize,
 }
 
-const SMALL_TILE_BYTES: usize = 4 * 1024;
-const MEDIUM_TILE_BYTES: usize = 16 * 1024;
-const SHARD_TILE_BYTES: usize = 32 * 1024;
+const L1_SMALL_TILE_BYTES: usize = 4 * 1024;
+const L1_MEDIUM_TILE_BYTES: usize = 16 * 1024;
+const L1_SHARD_TILE_BYTES: usize = 32 * 1024;
+/// Maximum source slices staged per stack window when driving `fgf` matrix
+/// and gather kernels, keeping wide (`k > 64`) shard recovery allocation-free
+/// without storing borrowed slice references in `BatchWorkspace`.
+const SOURCE_STACK_CAP: usize = 256;
 
 // --- GRS-agnostic shard-matrix mechanics (isolated for future linear-code lift) ---
+
+struct ChunkedMatrix<F: FieldBuffer> {
+    chunks: Vec<ops::CoeffMatrix<F>>,
+}
+
+impl<F: FieldBuffer> ChunkedMatrix<F> {
+    fn from_source_major(coefficients: &[Elem<F>], k: usize, output_rows: &[usize]) -> Self {
+        let p = output_rows.len();
+        if p == 0 {
+            return Self { chunks: Vec::new() };
+        }
+        let mut chunks = Vec::with_capacity(k.div_ceil(SOURCE_STACK_CAP));
+        let mut src_start = 0;
+        while src_start < k {
+            let chunk_k = (k - src_start).min(SOURCE_STACK_CAP);
+            let mut source_major = alloc::vec![Elem::<F>::ZERO; chunk_k * p];
+            for (out_idx, &row) in output_rows.iter().enumerate() {
+                for local in 0..chunk_k {
+                    source_major[local * p + out_idx] = coefficients[row * k + src_start + local];
+                }
+            }
+            chunks.push(ops::CoeffMatrix::from_source_major(
+                chunk_k,
+                p,
+                &source_major,
+            ));
+            src_start += chunk_k;
+        }
+        Self { chunks }
+    }
+}
 
 fn find_identity_source<F: FieldBuffer>(row: &[Elem<F>]) -> Option<usize> {
     let mut found = None;
@@ -78,25 +113,7 @@ fn build_source_major<F: FieldBuffer>(
     ops::CoeffMatrix::from_source_major(k, p, &source_major)
 }
 
-fn with_selected_sources<'a, R>(
-    received: &[&'a [u8]],
-    indices: &[usize],
-    f: impl FnOnce(&[&'a [u8]]) -> R,
-) -> R {
-    let k = indices.len();
-    if k <= 64 {
-        let mut stack = [&[][..]; 64];
-        for (slot, &coord) in stack.iter_mut().zip(indices) {
-            *slot = received[coord];
-        }
-        f(&stack[..k])
-    } else {
-        let heap: Vec<&'a [u8]> = indices.iter().map(|&coord| received[coord]).collect();
-        f(&heap)
-    }
-}
-
-fn eval_tiled_matrix<F: FieldBuffer>(
+fn eval_dense_tiled_matrix<F: FieldBuffer>(
     matrix: &ops::CoeffMatrix<F>,
     fallback_vecs: &[ops::CoeffVec<F>],
     output_rows: &[usize],
@@ -133,29 +150,24 @@ fn eval_tiled_matrix<F: FieldBuffer>(
         }
         return;
     }
-    let k = sources.len();
-    let mut stack_srcs = [&[][..]; 64];
-    let mut heap_srcs = if k > 64 {
-        Vec::with_capacity(k)
-    } else {
-        Vec::new()
-    };
+    let mut src_buf = [&[][..]; SOURCE_STACK_CAP];
     let mut offset = 0;
     while offset < bytes {
         let chunk = (bytes - offset).min(max_chunk);
         let tile_used = p * chunk;
         let dst_tile = &mut tile[..tile_used];
-        if k <= 64 {
-            for (slot, &src) in stack_srcs.iter_mut().zip(sources) {
+        let k = sources.len();
+        if k <= SOURCE_STACK_CAP {
+            for (slot, &src) in src_buf[..k].iter_mut().zip(sources) {
                 *slot = &src[offset..offset + chunk];
             }
-            ops::mul_into_matrix_with::<F>(dst_tile, chunk, matrix, &stack_srcs[..k]);
+            ops::mul_into_matrix_with::<F>(dst_tile, chunk, matrix, &src_buf[..k]);
         } else {
-            heap_srcs.clear();
-            for &src in sources {
-                heap_srcs.push(&src[offset..offset + chunk]);
-            }
-            ops::mul_into_matrix_with::<F>(dst_tile, chunk, matrix, &heap_srcs);
+            let chunk_srcs: Vec<&[u8]> = sources
+                .iter()
+                .map(|&src| &src[offset..offset + chunk])
+                .collect();
+            ops::mul_into_matrix_with::<F>(dst_tile, chunk, matrix, &chunk_srcs);
         }
         ops::canonicalize_assign::<F>(dst_tile);
         for (out_idx, &row) in output_rows.iter().enumerate() {
@@ -167,13 +179,201 @@ fn eval_tiled_matrix<F: FieldBuffer>(
     }
 }
 
+fn eval_contiguous_matrix<F: FieldBuffer>(
+    dst: &mut [u8],
+    bytes: usize,
+    matrix: &ops::CoeffMatrix<F>,
+    sources: &[&[u8]],
+) {
+    ops::mul_into_matrix_with::<F>(dst, bytes, matrix, sources);
+}
+
+/// Stage a slice of source references on the stack using the smallest window
+/// that fits `count` (`32`, `64`, or `SOURCE_STACK_CAP`) to avoid zeroing
+/// 4 KiB on narrow codes while keeping wide (`k > 64`) operations
+/// allocation-free.
+fn with_source_window<'a, R>(count: usize, f: impl FnOnce(&mut [&'a [u8]]) -> R) -> R {
+    if count <= 32 {
+        let mut buf = [&[][..]; 32];
+        f(&mut buf[..count])
+    } else if count <= 64 {
+        let mut buf = [&[][..]; 64];
+        f(&mut buf[..count])
+    } else {
+        let mut buf = [&[][..]; SOURCE_STACK_CAP];
+        f(&mut buf[..count])
+    }
+}
+
+fn eval_selected_contiguous_matrix<F: FieldBuffer>(
+    dst: &mut [u8],
+    bytes: usize,
+    matrix: &ChunkedMatrix<F>,
+    received: &[&[u8]],
+    indices: &[usize],
+) {
+    let first_k = matrix
+        .chunks
+        .first()
+        .map_or(0, ops::CoeffMatrix::source_count);
+    let max_k = if matrix.chunks.len() <= 1 {
+        first_k
+    } else {
+        SOURCE_STACK_CAP
+    };
+    with_source_window(max_k, |src_buf| {
+        let mut src_start = 0;
+        for (chunk_idx, chunk_mat) in matrix.chunks.iter().enumerate() {
+            let chunk_k = chunk_mat.source_count();
+            let window = &mut src_buf[..chunk_k];
+            for (slot, &coord) in window
+                .iter_mut()
+                .zip(&indices[src_start..src_start + chunk_k])
+            {
+                *slot = received[coord];
+            }
+            if chunk_idx == 0 {
+                ops::mul_into_matrix_with::<F>(dst, bytes, chunk_mat, window);
+            } else {
+                ops::mul_add_matrix_with::<F>(dst, bytes, chunk_mat, window);
+            }
+            src_start += chunk_k;
+        }
+    });
+}
+
+fn eval_gather_row<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeffs: &[Elem<F>],
+    received: &[&[u8]],
+    indices: &[usize],
+) {
+    let max_k = coeffs.len().min(SOURCE_STACK_CAP);
+    with_source_window(max_k, |src_buf| {
+        let mut offset = 0;
+        let mut chunk_idx = 0usize;
+        while offset < coeffs.len() {
+            let chunk_k = (coeffs.len() - offset).min(SOURCE_STACK_CAP);
+            let window = &mut src_buf[..chunk_k];
+            for (slot, &coord) in window.iter_mut().zip(&indices[offset..offset + chunk_k]) {
+                *slot = received[coord];
+            }
+            let coeff_slice = &coeffs[offset..offset + chunk_k];
+            if chunk_idx == 0 {
+                ops::mul_into_gather::<F>(dst, coeff_slice, window);
+            } else {
+                ops::mul_add_gather::<F>(dst, coeff_slice, window);
+            }
+            offset += chunk_k;
+            chunk_idx += 1;
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_tiled_matrix<F: FieldBuffer>(
+    matrix: &ChunkedMatrix<F>,
+    fallback_rows: &[Vec<Elem<F>>],
+    output_rows: &[usize],
+    received: &[&[u8]],
+    indices: &[usize],
+    outputs: &mut [&mut [u8]],
+    bytes: usize,
+    tile: &mut [u8],
+) {
+    let p = output_rows.len();
+    if p == 0 || bytes == 0 {
+        return;
+    }
+    let max_k = if matrix.chunks.len() <= 1 {
+        matrix
+            .chunks
+            .first()
+            .map_or(0, ops::CoeffMatrix::source_count)
+    } else {
+        SOURCE_STACK_CAP
+    };
+    if p <= 64 && output_rows.windows(2).all(|w| w[0] < w[1]) {
+        let mut dsts: [&mut [u8]; 64] = core::array::from_fn(|_| &mut [][..]);
+        let mut out_idx = 0;
+        for (row, slice) in outputs.iter_mut().enumerate() {
+            if out_idx < p && output_rows[out_idx] == row {
+                dsts[out_idx] = slice;
+                out_idx += 1;
+            }
+        }
+        debug_assert_eq!(out_idx, p);
+        with_source_window(max_k, |src_buf| {
+            let mut src_start = 0;
+            for (chunk_idx, chunk_mat) in matrix.chunks.iter().enumerate() {
+                let chunk_k = chunk_mat.source_count();
+                let window = &mut src_buf[..chunk_k];
+                for (slot, &coord) in window
+                    .iter_mut()
+                    .zip(&indices[src_start..src_start + chunk_k])
+                {
+                    *slot = received[coord];
+                }
+                if chunk_idx == 0 {
+                    ops::mul_into_matrix_rows_with::<F>(&mut dsts[..p], chunk_mat, window);
+                } else {
+                    ops::mul_add_matrix_rows_with::<F>(&mut dsts[..p], chunk_mat, window);
+                }
+                src_start += chunk_k;
+            }
+        });
+        for dst in &mut dsts[..p] {
+            ops::canonicalize_assign::<F>(dst);
+        }
+        return;
+    }
+    let max_chunk = (tile.len() / p) / F::BYTES * F::BYTES;
+    if max_chunk < F::BYTES {
+        for (&row, coeffs) in output_rows.iter().zip(fallback_rows) {
+            eval_gather_row::<F>(outputs[row], coeffs, received, indices);
+            ops::canonicalize_assign::<F>(outputs[row]);
+        }
+        return;
+    }
+    with_source_window(max_k, |src_buf| {
+        let mut offset = 0;
+        while offset < bytes {
+            let chunk = (bytes - offset).min(max_chunk);
+            let tile_used = p * chunk;
+            let dst_tile = &mut tile[..tile_used];
+            let mut src_start = 0;
+            for (chunk_idx, chunk_mat) in matrix.chunks.iter().enumerate() {
+                let chunk_k = chunk_mat.source_count();
+                let window = &mut src_buf[..chunk_k];
+                for (slot, &coord) in window
+                    .iter_mut()
+                    .zip(&indices[src_start..src_start + chunk_k])
+                {
+                    *slot = &received[coord][offset..offset + chunk];
+                }
+                if chunk_idx == 0 {
+                    ops::mul_into_matrix_with::<F>(dst_tile, chunk, chunk_mat, window);
+                } else {
+                    ops::mul_add_matrix_with::<F>(dst_tile, chunk, chunk_mat, window);
+                }
+                src_start += chunk_k;
+            }
+            ops::canonicalize_assign::<F>(dst_tile);
+            for (out_idx, &row) in output_rows.iter().enumerate() {
+                let src_start = out_idx * chunk;
+                outputs[row][offset..offset + chunk]
+                    .copy_from_slice(&dst_tile[src_start..src_start + chunk]);
+            }
+            offset += chunk;
+        }
+    });
+}
+
 fn eval_tiled_matrix_direct<F: FieldBuffer>(
     matrix: &ops::CoeffMatrix<F>,
-    _fallback_vecs: &[ops::CoeffVec<F>],
     sources: &[&[u8]],
     outputs: &mut [&mut [u8]],
     bytes: usize,
-    _tile: &mut [u8],
 ) {
     if outputs.is_empty() || bytes == 0 {
         return;
@@ -202,24 +402,24 @@ fn write_masked<F: FieldBuffer>(dst: &mut [u8], src: &[u8], mask: Option<&[bool]
 }
 
 pub(crate) fn with_stack_tile<R>(needed: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
-    if needed <= SMALL_TILE_BYTES {
-        let mut tile = [0u8; SMALL_TILE_BYTES];
+    if needed <= L1_SMALL_TILE_BYTES {
+        let mut tile = [0u8; L1_SMALL_TILE_BYTES];
         f(&mut tile)
-    } else if needed <= MEDIUM_TILE_BYTES {
-        let mut tile = [0u8; MEDIUM_TILE_BYTES];
+    } else if needed <= L1_MEDIUM_TILE_BYTES {
+        let mut tile = [0u8; L1_MEDIUM_TILE_BYTES];
         f(&mut tile)
     } else {
-        let mut tile = [0u8; SHARD_TILE_BYTES];
+        let mut tile = [0u8; L1_SHARD_TILE_BYTES];
         f(&mut tile)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn check_rows_against_received<F: FieldBuffer>(
-    matrix: &ops::CoeffMatrix<F>,
-    fallback_vecs: &[ops::CoeffVec<F>],
+    matrix: &ChunkedMatrix<F>,
+    fallback_rows: &[Vec<Elem<F>>],
     check_rows: &[usize],
-    info_srcs: &[&[u8]],
+    info_indices: &[usize],
     received: &[&[u8]],
     bytes: usize,
     columns: usize,
@@ -237,8 +437,8 @@ fn check_rows_against_received<F: FieldBuffer>(
     let max_chunk = (tile.len() / p) / F::BYTES * F::BYTES;
     if max_chunk < F::BYTES {
         row_buf.resize(bytes, 0);
-        for (&row, vec) in check_rows.iter().zip(fallback_vecs) {
-            ops::mul_into_gather_with::<F>(row_buf, vec.as_ref(), info_srcs);
+        for (&row, coeffs) in check_rows.iter().zip(fallback_rows) {
+            eval_gather_row::<F>(row_buf, coeffs, received, info_indices);
             ops::canonicalize_assign::<F>(row_buf);
             if !ops::is_equal::<F>(row_buf, received[row]) {
                 all_ok = false;
@@ -256,54 +456,62 @@ fn check_rows_against_received<F: FieldBuffer>(
         }
         return all_ok;
     }
-    let k = info_srcs.len();
-    let mut stack_srcs = [&[][..]; 64];
-    let mut heap_srcs = if k > 64 {
-        Vec::with_capacity(k)
+    let max_k = if matrix.chunks.len() <= 1 {
+        matrix
+            .chunks
+            .first()
+            .map_or(0, ops::CoeffMatrix::source_count)
     } else {
-        Vec::new()
+        SOURCE_STACK_CAP
     };
-    let mut offset = 0;
-    while offset < bytes {
-        let chunk = (bytes - offset).min(max_chunk);
-        let tile_used = p * chunk;
-        let dst_tile = &mut tile[..tile_used];
-        if k <= 64 {
-            for (slot, &src) in stack_srcs.iter_mut().zip(info_srcs) {
-                *slot = &src[offset..offset + chunk];
+    with_source_window(max_k, |src_buf| {
+        let mut offset = 0;
+        while offset < bytes {
+            let chunk = (bytes - offset).min(max_chunk);
+            let tile_used = p * chunk;
+            let dst_tile = &mut tile[..tile_used];
+            let mut src_start = 0;
+            for (chunk_idx, chunk_mat) in matrix.chunks.iter().enumerate() {
+                let chunk_k = chunk_mat.source_count();
+                let window = &mut src_buf[..chunk_k];
+                for (slot, &coord) in window
+                    .iter_mut()
+                    .zip(&info_indices[src_start..src_start + chunk_k])
+                {
+                    *slot = &received[coord][offset..offset + chunk];
+                }
+                if chunk_idx == 0 {
+                    ops::mul_into_matrix_with::<F>(dst_tile, chunk, chunk_mat, window);
+                } else {
+                    ops::mul_add_matrix_with::<F>(dst_tile, chunk, chunk_mat, window);
+                }
+                src_start += chunk_k;
             }
-            ops::mul_into_matrix_with::<F>(dst_tile, chunk, matrix, &stack_srcs[..k]);
-        } else {
-            heap_srcs.clear();
-            for &src in info_srcs {
-                heap_srcs.push(&src[offset..offset + chunk]);
-            }
-            ops::mul_into_matrix_with::<F>(dst_tile, chunk, matrix, &heap_srcs);
-        }
-        ops::canonicalize_assign::<F>(dst_tile);
-        let col_base = offset / F::BYTES;
-        let chunk_cols = chunk / F::BYTES;
-        for (out_idx, &row) in check_rows.iter().enumerate() {
-            let start = out_idx * chunk;
-            let expected_slice = &dst_tile[start..start + chunk];
-            let observed_slice = &received[row][offset..offset + chunk];
-            if !ops::is_equal::<F>(expected_slice, observed_slice) {
-                all_ok = false;
-                for local_col in 0..chunk_cols {
-                    let col = col_base + local_col;
-                    if col_ok[col] {
-                        let c_off = local_col * F::BYTES;
-                        let exp = F::decode(&expected_slice[c_off..c_off + F::BYTES]);
-                        let obs = F::decode(&observed_slice[c_off..c_off + F::BYTES]);
-                        if exp != obs {
-                            col_ok[col] = false;
+            ops::canonicalize_assign::<F>(dst_tile);
+            let col_base = offset / F::BYTES;
+            let chunk_cols = chunk / F::BYTES;
+            for (out_idx, &row) in check_rows.iter().enumerate() {
+                let start = out_idx * chunk;
+                let expected_slice = &dst_tile[start..start + chunk];
+                let observed_slice = &received[row][offset..offset + chunk];
+                if !ops::is_equal::<F>(expected_slice, observed_slice) {
+                    all_ok = false;
+                    for local_col in 0..chunk_cols {
+                        let col = col_base + local_col;
+                        if col_ok[col] {
+                            let c_off = local_col * F::BYTES;
+                            let exp = F::decode(&expected_slice[c_off..c_off + F::BYTES]);
+                            let obs = F::decode(&observed_slice[c_off..c_off + F::BYTES]);
+                            if exp != obs {
+                                col_ok[col] = false;
+                            }
                         }
                     }
                 }
             }
+            offset += chunk;
         }
-        offset += chunk;
-    }
+    });
     all_ok
 }
 
@@ -315,12 +523,12 @@ struct CachedRecovery<F: FieldBuffer> {
     erased: Vec<bool>,
     is_info: Vec<bool>,
     missing_rows: Vec<usize>,
-    missing_matrix: ops::CoeffMatrix<F>,
-    missing_vecs: Vec<ops::CoeffVec<F>>,
+    missing_matrix: ChunkedMatrix<F>,
+    missing_vecs: Vec<Vec<Elem<F>>>,
     surplus_rows: Vec<usize>,
-    surplus_matrix: ops::CoeffMatrix<F>,
-    surplus_vecs: Vec<ops::CoeffVec<F>>,
-    rows: Vec<ops::CoeffVec<F>>,
+    surplus_matrix: ChunkedMatrix<F>,
+    surplus_vecs: Vec<Vec<Elem<F>>>,
+    rows: Vec<Vec<Elem<F>>>,
     additive: Option<Box<dyn AdditiveRecovery<F>>>,
 }
 
@@ -328,8 +536,8 @@ struct CachedCleanScreen<F: FieldBuffer> {
     code_identity: Arc<()>,
     info_indices: Vec<usize>,
     parity_rows: Vec<usize>,
-    parity_matrix: ops::CoeffMatrix<F>,
-    parity_vecs: Vec<ops::CoeffVec<F>>,
+    parity_matrix: ChunkedMatrix<F>,
+    parity_vecs: Vec<Vec<Elem<F>>>,
 }
 
 /// Scalar staging, cached shard-recovery coefficients, and reusable polynomial
@@ -341,6 +549,7 @@ pub struct BatchWorkspace<F: FieldBuffer> {
     recovery: Option<CachedRecovery<F>>,
     clean_screen: Option<CachedCleanScreen<F>>,
     additive_recovery: Option<RecoveryFactory<F>>,
+    additive_scratch: Vec<u8>,
     tile_buf: Vec<u8>,
     row_buf: Vec<u8>,
     col_ok: Vec<bool>,
@@ -383,7 +592,8 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
             recovery: None,
             clean_screen: None,
             additive_recovery: None,
-            tile_buf: alloc::vec![0u8; SHARD_TILE_BYTES],
+            additive_scratch: Vec::new(),
+            tile_buf: alloc::vec![0u8; L1_SHARD_TILE_BYTES],
             row_buf: Vec::new(),
             col_ok: Vec::new(),
         })
@@ -432,25 +642,25 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
             }
             message[source] = Elem::<F>::ZERO;
         }
-        let rows: Vec<ops::CoeffVec<F>> = coefficients
+        let rows: Vec<Vec<Elem<F>>> = coefficients
             .chunks_exact(k)
-            .map(ops::CoeffVec::new)
+            .map(|row| row.to_vec())
             .collect();
         let mut is_info = alloc::vec![false; n];
         for &coord in plan.information_set() {
             is_info[coord] = true;
         }
         let missing_rows: Vec<usize> = (0..n).filter(|&r| plan.erased[r]).collect();
-        let missing_matrix = build_source_major(&coefficients, k, &missing_rows);
+        let missing_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &missing_rows);
         let missing_vecs = missing_rows
             .iter()
-            .map(|&r| ops::CoeffVec::new(&coefficients[r * k..(r + 1) * k]))
+            .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
             .collect();
         let surplus_rows: Vec<usize> = (0..n).filter(|&r| !plan.erased[r] && !is_info[r]).collect();
-        let surplus_matrix = build_source_major(&coefficients, k, &surplus_rows);
+        let surplus_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &surplus_rows);
         let surplus_vecs = surplus_rows
             .iter()
-            .map(|&r| ops::CoeffVec::new(&coefficients[r * k..(r + 1) * k]))
+            .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
             .collect();
         let additive = self
             .additive_recovery
@@ -499,10 +709,10 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
             message[source] = Elem::<F>::ZERO;
         }
         let parity_rows: Vec<usize> = (k..n).collect();
-        let parity_matrix = build_source_major(&coefficients, k, &parity_rows);
+        let parity_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &parity_rows);
         let parity_vecs = parity_rows
             .iter()
-            .map(|&r| ops::CoeffVec::new(&coefficients[r * k..(r + 1) * k]))
+            .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
             .collect();
         self.clean_screen = Some(CachedCleanScreen {
             code_identity: Arc::clone(&code.identity),
@@ -654,7 +864,7 @@ impl<'a, F: FieldBuffer> ShardEncoder<'a, F> {
                 return;
             }
             with_stack_tile(p.saturating_mul(bytes), |tile| {
-                eval_tiled_matrix(
+                eval_dense_tiled_matrix(
                     &self.parity_matrix,
                     &self.parity_vecs,
                     &self.parity_rows,
@@ -701,16 +911,7 @@ impl<'a, F: FieldBuffer> ShardEncoder<'a, F> {
                 });
                 return;
             }
-            with_stack_tile(p.saturating_mul(bytes), |tile| {
-                eval_tiled_matrix_direct(
-                    &self.parity_matrix,
-                    &self.parity_vecs,
-                    sources,
-                    parities,
-                    bytes,
-                    tile,
-                );
-            });
+            eval_tiled_matrix_direct(&self.parity_matrix, sources, parities, bytes);
         }
     }
     /// Encode only the non-identity (parity) rows directly into a contiguous
@@ -745,7 +946,7 @@ impl<'a, F: FieldBuffer> ShardEncoder<'a, F> {
                 });
                 return;
             }
-            ops::mul_into_matrix_with::<F>(parity_slab, bytes, &self.parity_matrix, sources);
+            eval_contiguous_matrix::<F>(parity_slab, bytes, &self.parity_matrix, sources);
             ops::canonicalize_assign::<F>(parity_slab);
         }
     }
@@ -818,20 +1019,18 @@ impl<F: FieldBuffer> GrsCode<F> {
             workspace.bind_clean_screen(self)?;
             let bytes = columns * F::BYTES;
             let screen = workspace.clean_screen.as_ref().expect("bound clean screen");
-            let all_ok = with_selected_sources(received, &screen.info_indices, |info_srcs| {
-                check_rows_against_received::<F>(
-                    &screen.parity_matrix,
-                    &screen.parity_vecs,
-                    &screen.parity_rows,
-                    info_srcs,
-                    received,
-                    bytes,
-                    columns,
-                    &mut workspace.tile_buf,
-                    &mut workspace.row_buf,
-                    &mut workspace.col_ok,
-                )
-            });
+            let all_ok = check_rows_against_received::<F>(
+                &screen.parity_matrix,
+                &screen.parity_vecs,
+                &screen.parity_rows,
+                &screen.info_indices,
+                received,
+                bytes,
+                columns,
+                &mut workspace.tile_buf,
+                &mut workspace.row_buf,
+                &mut workspace.col_ok,
+            );
             if all_ok {
                 for (dst, &src) in out.iter_mut().zip(received) {
                     ops::canonicalize_into::<F>(dst, src);
@@ -923,6 +1122,7 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
                 received,
                 bytes,
                 self.check_surplus.then_some(&mut workspace.col_ok[..]),
+                &mut workspace.additive_scratch,
                 &mut |index, offset, row, mask| {
                     let dst = &mut out[missing_rows[index]][offset..offset + row.len()];
                     write_masked::<F>(dst, row, mask);
@@ -954,62 +1154,58 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
             return Ok(report);
         }
         let all_ok = !self.check_surplus
-            || with_selected_sources(received, self.information_set(), |info_srcs| {
-                check_rows_against_received::<F>(
-                    &cached.surplus_matrix,
-                    &cached.surplus_vecs,
-                    &cached.surplus_rows,
-                    info_srcs,
-                    received,
-                    bytes,
-                    columns,
-                    &mut workspace.tile_buf,
-                    &mut workspace.row_buf,
-                    &mut workspace.col_ok,
-                )
-            });
+            || check_rows_against_received::<F>(
+                &cached.surplus_matrix,
+                &cached.surplus_vecs,
+                &cached.surplus_rows,
+                self.information_set(),
+                received,
+                bytes,
+                columns,
+                &mut workspace.tile_buf,
+                &mut workspace.row_buf,
+                &mut workspace.col_ok,
+            );
         if all_ok {
             for (row, dst) in out.iter_mut().enumerate() {
                 if !self.erased[row] {
                     ops::canonicalize_into::<F>(dst, received[row]);
                 }
             }
-            with_selected_sources(received, self.information_set(), |info_srcs| {
-                eval_tiled_matrix(
-                    &cached.missing_matrix,
-                    &cached.missing_vecs,
-                    &cached.missing_rows,
-                    info_srcs,
-                    out,
-                    bytes,
-                    &mut workspace.tile_buf,
-                );
-            });
+            eval_tiled_matrix(
+                &cached.missing_matrix,
+                &cached.missing_vecs,
+                &cached.missing_rows,
+                received,
+                self.information_set(),
+                out,
+                bytes,
+                &mut workspace.tile_buf,
+            );
             workspace.col_ok.clear();
             return Ok(report);
         }
         workspace.row_buf.resize(bytes, 0);
-        with_selected_sources(received, self.information_set(), |info_srcs| {
-            for (row, dst) in out.iter_mut().enumerate() {
-                if cached.is_info[row] || !self.erased[row] {
-                    ops::canonicalize_into::<F>(&mut workspace.row_buf, received[row]);
-                } else {
-                    ops::mul_into_gather_with::<F>(
-                        &mut workspace.row_buf,
-                        cached.rows[row].as_ref(),
-                        info_srcs,
-                    );
-                    ops::canonicalize_assign::<F>(&mut workspace.row_buf);
-                }
-                for (col, &ok) in workspace.col_ok.iter().enumerate() {
-                    if ok {
-                        let start = col * F::BYTES;
-                        dst[start..start + F::BYTES]
-                            .copy_from_slice(&workspace.row_buf[start..start + F::BYTES]);
-                    }
+        for (row, dst) in out.iter_mut().enumerate() {
+            if cached.is_info[row] || !self.erased[row] {
+                ops::canonicalize_into::<F>(&mut workspace.row_buf, received[row]);
+            } else {
+                eval_gather_row::<F>(
+                    &mut workspace.row_buf,
+                    &cached.rows[row],
+                    received,
+                    self.information_set(),
+                );
+                ops::canonicalize_assign::<F>(&mut workspace.row_buf);
+            }
+            for (col, &ok) in workspace.col_ok.iter().enumerate() {
+                if ok {
+                    let start = col * F::BYTES;
+                    dst[start..start + F::BYTES]
+                        .copy_from_slice(&workspace.row_buf[start..start + F::BYTES]);
                 }
             }
-        });
+        }
         report.failed_columns = workspace.col_ok.iter().filter(|&&ok| !ok).count();
         Ok(report)
     }
@@ -1064,6 +1260,7 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
                 received,
                 bytes,
                 self.check_surplus.then_some(&mut workspace.col_ok[..]),
+                &mut workspace.additive_scratch,
                 &mut |index, offset, row, mask| {
                     let start = index * bytes + offset;
                     write_masked::<F>(&mut missing_slab[start..start + row.len()], row, mask);
@@ -1076,54 +1273,50 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
             return Ok(report);
         }
         let all_ok = !self.check_surplus
-            || with_selected_sources(received, self.information_set(), |info_srcs| {
-                check_rows_against_received::<F>(
-                    &cached.surplus_matrix,
-                    &cached.surplus_vecs,
-                    &cached.surplus_rows,
-                    info_srcs,
-                    received,
-                    bytes,
-                    columns,
-                    &mut workspace.tile_buf,
-                    &mut workspace.row_buf,
-                    &mut workspace.col_ok,
-                )
-            });
+            || check_rows_against_received::<F>(
+                &cached.surplus_matrix,
+                &cached.surplus_vecs,
+                &cached.surplus_rows,
+                self.information_set(),
+                received,
+                bytes,
+                columns,
+                &mut workspace.tile_buf,
+                &mut workspace.row_buf,
+                &mut workspace.col_ok,
+            );
         if all_ok {
             if self.filled > 0 {
-                with_selected_sources(received, self.information_set(), |info_srcs| {
-                    ops::mul_into_matrix_with::<F>(
-                        missing_slab,
-                        bytes,
-                        &cached.missing_matrix,
-                        info_srcs,
-                    );
-                });
+                eval_selected_contiguous_matrix::<F>(
+                    missing_slab,
+                    bytes,
+                    &cached.missing_matrix,
+                    received,
+                    self.information_set(),
+                );
                 ops::canonicalize_assign::<F>(missing_slab);
             }
             workspace.col_ok.clear();
             return Ok(report);
         }
         workspace.row_buf.resize(bytes, 0);
-        with_selected_sources(received, self.information_set(), |info_srcs| {
-            for (out_idx, &row) in cached.missing_rows.iter().enumerate() {
-                ops::mul_into_gather_with::<F>(
-                    &mut workspace.row_buf,
-                    cached.rows[row].as_ref(),
-                    info_srcs,
-                );
-                ops::canonicalize_assign::<F>(&mut workspace.row_buf);
-                let dst = &mut missing_slab[out_idx * bytes..(out_idx + 1) * bytes];
-                for (col, &ok) in workspace.col_ok.iter().enumerate() {
-                    if ok {
-                        let start = col * F::BYTES;
-                        dst[start..start + F::BYTES]
-                            .copy_from_slice(&workspace.row_buf[start..start + F::BYTES]);
-                    }
+        for (out_idx, &row) in cached.missing_rows.iter().enumerate() {
+            eval_gather_row::<F>(
+                &mut workspace.row_buf,
+                &cached.rows[row],
+                received,
+                self.information_set(),
+            );
+            ops::canonicalize_assign::<F>(&mut workspace.row_buf);
+            let dst = &mut missing_slab[out_idx * bytes..(out_idx + 1) * bytes];
+            for (col, &ok) in workspace.col_ok.iter().enumerate() {
+                if ok {
+                    let start = col * F::BYTES;
+                    dst[start..start + F::BYTES]
+                        .copy_from_slice(&workspace.row_buf[start..start + F::BYTES]);
                 }
             }
-        });
+        }
         report.failed_columns = workspace.col_ok.iter().filter(|&&ok| !ok).count();
         Ok(report)
     }

@@ -6,10 +6,16 @@
 //! and `z_i = x_i − c` for a shift `c` outside the support: the substitution
 //! preserves polynomial degree, so the code is unchanged, while every `z_i`
 //! is nonzero and the locator `Λ(Z) = Π_e(1 − z_e·Z)` sees every position.
+//! All `n - k` syndromes are computed against the row-major parity-check table
+//! with `fgf::ops::dot_product`, which uses SIMD inner products on wide fields.
 //! `key-equation-engine` solves the key equation; roots are scanned with one
 //! fused lane-parallel Horner pass, and each error value follows from Forney's
-//! identity `Ω(z_i^{-1}) = y_i·Π_{e≠i}(1 − z_e/z_i)`. A correction is
-//! committed only when the located pattern reproduces every syndrome.
+//! formal-derivative form `y_i = −z_i·Ω(z_i^{-1}) / Λ'(z_i^{-1})`, where
+//! `y_i = e_i·u_i`. When `Λ(0) = 1`, `Λ·S ≡ Ω (mod Z^{n-k})`,
+//! `deg(Ω) < deg(Λ) <= (n-k)/2`, and `Λ` splits into `deg(Λ)` distinct roots
+//! in the support with nonzero derivative values, Lagrange interpolation forces
+//! `Λ(Z)·Σ_m y_m/(1 − z_{p_m}·Z) = Ω(Z)`, so every syndrome equation holds
+//! identically without a separate scalar re-verification pass.
 use crate::{
     algebra,
     code::{GrsCode, ProjectivePoint},
@@ -31,16 +37,22 @@ const MAX_CHECK_ELEMENTS: usize = 1 << 22;
 pub(crate) struct SyndromeDecoder<F: FieldBuffer> {
     /// Row `j` holds the packed lanes `u_i·z_i^j`.
     checks: Vec<u8>,
+    /// Packed received symbols reused across syndrome dot products.
+    packed: Vec<u8>,
     /// Packed lanes `z_i^{-1}`, the locator roots of each position.
     inverse_points: Vec<u8>,
+    /// Cached `z_i^{-1}` elements reused during Forney evaluation.
+    inverses: Vec<Elem<F>>,
     points: Vec<Elem<F>>,
-    duals: Vec<Elem<F>>,
+    /// Cached `u_i^{-1} = v_i·Π_{j≠i}(x_i − x_j)` so error recovery multiplies.
+    inverse_duals: Vec<Elem<F>>,
+    is_char_two: bool,
     syndromes: Vec<Elem<F>>,
-    packed: Vec<u8>,
     scan: Vec<u8>,
     positions: Vec<usize>,
-    values: Vec<Elem<F>>,
-    powers: Vec<Elem<F>>,
+    deriv_coeffs: Vec<Elem<F>>,
+    denominators: Vec<Elem<F>>,
+    batch: Vec<Elem<F>>,
     key: KeyEquation<F>,
     scratch: KeyEqScratch<F>,
 }
@@ -81,6 +93,7 @@ impl<F: FieldBuffer> SyndromeDecoder<F> {
             .filter_map(|index| Elem::<F>::from_index(index).ok())
             .find(|candidate| sorted.binary_search(candidate).is_err())
             .expect("a support smaller than the field leaves a free element");
+        let mut inverse_duals = algebra::reserved(n, "GRS syndrome inverse dual multipliers")?;
         let mut duals = algebra::reserved(n, "GRS syndrome dual multipliers")?;
         for (i, &x) in support.iter().enumerate() {
             let derivative: Elem<F> = support
@@ -88,40 +101,46 @@ impl<F: FieldBuffer> SyndromeDecoder<F> {
                 .enumerate()
                 .filter_map(|(j, &y)| (j != i).then_some(x - y))
                 .product();
-            duals.push((code.scales[i] * derivative).inv());
+            let inv_dual = code.scales[i] * derivative;
+            inverse_duals.push(inv_dual);
+            duals.push(inv_dual.inv());
         }
         let mut points = algebra::reserved(n, "GRS syndrome points")?;
         points.extend(support.iter().map(|&x| x - shift));
         let row = n * F::BYTES;
         let mut checks = algebra::reserved(redundancy * row, "GRS syndrome checks")?;
         checks.resize(redundancy * row, 0);
-        let mut lanes = duals.clone();
+        let mut lanes = duals;
         for check in checks.chunks_exact_mut(row) {
             ops::pack::<F>(check, &lanes);
             for (lane, &z) in lanes.iter_mut().zip(&points) {
                 *lane *= z;
             }
         }
-        let inverses: Vec<Elem<F>> = points.iter().map(|z| z.inv()).collect();
+        let mut packed = algebra::reserved(row, "GRS syndrome received lanes")?;
+        packed.resize(row, 0);
+        let mut inverses = algebra::reserved(n, "GRS syndrome inverse points")?;
+        inverses.extend(points.iter().map(|z| z.inv()));
         let mut inverse_points = algebra::reserved(row, "GRS syndrome root lanes")?;
         inverse_points.resize(row, 0);
         ops::pack::<F>(&mut inverse_points, &inverses);
-        let mut packed = algebra::reserved(row, "GRS syndrome received lanes")?;
-        packed.resize(row, 0);
         let mut scan = algebra::reserved(row, "GRS syndrome root scan")?;
         scan.resize(row, 0);
         let radius = redundancy / 2;
         Ok(Some(Self {
             checks,
-            inverse_points,
-            points,
-            duals,
-            syndromes: algebra::reserved(redundancy, "GRS syndromes")?,
             packed,
+            inverse_points,
+            inverses,
+            points,
+            inverse_duals,
+            is_char_two: (Elem::<F>::ONE + Elem::<F>::ONE).is_zero(),
+            syndromes: algebra::reserved(redundancy, "GRS syndromes")?,
             scan,
             positions: algebra::reserved(radius, "GRS error positions")?,
-            values: algebra::reserved(radius, "GRS error values")?,
-            powers: algebra::reserved(radius, "GRS error syndrome powers")?,
+            deriv_coeffs: algebra::reserved(radius, "GRS locator derivative")?,
+            denominators: algebra::reserved(radius, "GRS Forney denominators")?,
+            batch: algebra::reserved(radius, "GRS Forney batch invert")?,
             key: KeyEquation::with_capacity(redundancy + 1).map_err(config_error)?,
             scratch: KeyEqScratch::with_capacity(redundancy).map_err(config_error)?,
         }))
@@ -138,11 +157,13 @@ impl<F: FieldBuffer> SyndromeDecoder<F> {
         let row = self.packed.len();
         ops::pack::<F>(&mut self.packed, received);
         self.syndromes.clear();
+        let mut any_nonzero = false;
         for check in self.checks.chunks_exact(row) {
-            self.syndromes
-                .push(ops::dot_product::<F>(check, &self.packed));
+            let syndrome = ops::dot_product::<F>(check, &self.packed);
+            any_nonzero |= !syndrome.is_zero();
+            self.syndromes.push(syndrome);
         }
-        if self.syndromes.iter().all(|s| s.is_zero()) {
+        if !any_nonzero {
             out.copy_from_slice(received);
             return Ok(Some(0));
         }
@@ -157,11 +178,15 @@ impl<F: FieldBuffer> SyndromeDecoder<F> {
         if errors == 0 || 2 * errors > self.syndromes.len() {
             return Ok(None);
         }
-        ops::horner_lanes_into::<F>(
-            &mut self.scan,
-            &self.inverse_points,
-            self.key.locator().as_packed(),
-        );
+        let locator = self.key.locator();
+        let evaluator = self.key.evaluator();
+        // Combined with Λ(0) = 1, Λ·S ≡ Ω (mod Z^{n-k}), and `errors` distinct
+        // support roots with nonzero Λ'(z_i^{-1}), deg(Ω) < deg(Λ) guarantees
+        // the located pattern matches every syndrome identically.
+        if evaluator.degree().is_some_and(|degree| degree >= errors) {
+            return Ok(None);
+        }
+        ops::horner_lanes_into::<F>(&mut self.scan, &self.inverse_points, locator.as_packed());
         self.positions.clear();
         for (position, lane) in self.scan.chunks_exact(F::BYTES).enumerate() {
             if F::decode(lane).is_zero() {
@@ -174,35 +199,50 @@ impl<F: FieldBuffer> SyndromeDecoder<F> {
         if self.positions.len() != errors {
             return Ok(None);
         }
-        // Forney: Ω(z_i^{-1}) = y_i·Π_{e≠i}(1 − z_e·z_i^{-1}), y_i = e_i·u_i.
-        self.values.clear();
-        for &i in &self.positions {
-            let inverse = self.points[i].inv();
-            let denominator: Elem<F> = self
-                .positions
-                .iter()
-                .filter(|&&e| e != i)
-                .map(|&e| Elem::<F>::ONE - self.points[e] * inverse)
-                .product();
-            self.values
-                .push(self.key.evaluator().evaluate(inverse) / denominator);
-        }
-        // Commit only when the located pattern reproduces every syndrome.
-        self.powers.clear();
-        self.powers.extend_from_slice(&self.values);
-        for &syndrome in &self.syndromes {
-            let mut sum = Elem::<F>::ZERO;
-            for (power, &i) in self.powers.iter_mut().zip(&self.positions) {
-                sum += *power;
-                *power *= self.points[i];
+        // Build Λ'(Z): in characteristic 2 only odd-degree terms survive, so
+        // Λ'(y) = Σ λ_{2j+1}·(y²)^j; in odd characteristic compute the full
+        // formal derivative with exact field multiples.
+        let coeff_count = locator.coefficient_count();
+        self.deriv_coeffs.clear();
+        if self.is_char_two {
+            let mut deg = 1;
+            while deg < coeff_count {
+                self.deriv_coeffs.push(locator.coefficient(deg));
+                deg += 2;
             }
-            if sum != syndrome {
+        } else {
+            let mut mult = Elem::<F>::ZERO;
+            for deg in 1..coeff_count {
+                mult += Elem::<F>::ONE;
+                self.deriv_coeffs.push(locator.coefficient(deg) * mult);
+            }
+        }
+        self.denominators.clear();
+        for &i in &self.positions {
+            let inverse = self.inverses[i];
+            let step = if self.is_char_two {
+                inverse * inverse
+            } else {
+                inverse
+            };
+            let mut denom = Elem::<F>::ZERO;
+            for &coeff in self.deriv_coeffs.iter().rev() {
+                denom = denom * step + coeff;
+            }
+            if denom.is_zero() {
                 return Ok(None);
             }
+            self.denominators.push(denom);
         }
+        self.batch.resize(errors, Elem::<F>::ZERO);
+        ops::batch_invert_assign_scratch(&mut self.denominators, &mut self.batch);
         out.copy_from_slice(received);
-        for (&i, &value) in self.positions.iter().zip(&self.values) {
-            out[i] -= value / self.duals[i];
+        for (&i, &inv_denom) in self.positions.iter().zip(&self.denominators) {
+            let inverse = self.inverses[i];
+            // Forney: Ω(z_i^{-1}) = y_i·Π_{e≠i}(1 − z_e·z_i^{-1}) = −y_i·z_i^{-1}·Λ'(z_i^{-1}),
+            // so y_i = −z_i·Ω(z_i^{-1}) / Λ'(z_i^{-1}) and e_i = y_i / u_i.
+            let y = -(self.points[i] * evaluator.evaluate(inverse) * inv_denom);
+            out[i] -= y * self.inverse_duals[i];
         }
         Ok(Some(errors))
     }

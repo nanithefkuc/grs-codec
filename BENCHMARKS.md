@@ -22,18 +22,18 @@
 
 | Host | Microarchitecture | Native Tier | Build | OS | Rust | Revision |
 | --- | --- | --- | --- | --- | --- | --- |
-| Intel Core i7-12700K | Alder Lake (x86-64-v3 + GFNI) | `v3_gfni_crypto` | default features | Linux | 1.100.1 | `165427b` |
-| Intel Core i5-1135G7 | Tiger Lake (AVX-512 + GFNI) | `v4x` | `--all-features` (`simd512`) | Linux | 1.100.1 | `165427b` |
+| Intel Core i7-12700K | Alder Lake (Golden Cove, x86-64-v3 + GFNI) | `v3_gfni_crypto` | default features | Linux | 1.100.1 | `165427b` (working tree) |
+| Intel Core i5-1135G7 | Tiger Lake (Willow Cove, AVX-512 + GFNI) | `v4x` | `--all-features` (`simd512`) | Linux | 1.100.1 | `165427b` (working tree) |
 
 | Setting | Value |
 | --- | --- |
-| Execution | One pinned isolated core, exclusive benchmark lock, ASLR disabled |
+| Execution | One pinned isolated core, exclusive benchmark lock, ASLR disabled (`setarch -R`) |
 | Profile | `[profile.bench]`: thin LTO, one codegen unit |
 | Tier evidence | `tests/backend.rs` with `GRS_CODEC_REQUIRE_TIER` passes for each host's tier and build |
-| Aggregation | Criterion median per case; each host's cases from one session |
-| Dependencies | `fgf` 4.4.0, `poly-ring` 2.2.0, `butterfly-fft` 2.0.6, `structmat` 1.0.2, `linear-code` 0.1.0, `key-equation-engine` 0.1.0 |
-| Rust competitors (`benches/competitors.rs`) | `key-equation-engine` 0.1.0, `gf256` 0.3, `reed-solomon` 0.2.1, `reed-solomon-turbo` 0.1.1, `reed-solomon-erasure` 6.0.0 (`simd-accel`), `reed-solomon-simd` 3.1.0 |
-| Native competitors (`benchmarks/native`) | ISA-L 2.32.0 (system library); `klauspost/reedsolomon` v1.14.2 (Go 1.27.1, static c-archive) |
+| Aggregation | Median of two interleaved ABBA rounds per case (`base`/`cand2`, then `cand2`/`base`); each host's cases from one session |
+| Dependencies | `fgf` 4.5.1, `poly-ring` 2.5.0, `butterfly-fft` 2.1.0, `structmat` 1.1.0, `linear-code` 0.2.1, `key-equation-engine` 0.1.1, `gfm` 2.3.0 |
+| Rust competitors (`benches/competitors.rs`) | `key-equation-engine` 0.1.1, `gf256` 0.3.1, `reed-solomon` 0.2.1, `reed-solomon-turbo` 0.1.1, `reed-solomon-erasure` 6.0.0 (`simd-accel`), `reed-solomon-simd` 3.1.0 |
+| Native competitors (`benchmarks/native`) | ISA-L 2.32.0 (system library); `klauspost/reedsolomon` v1.14.2 (static c-archive) |
 
 ## Error correction: RS(255, 223) over GF(2^8)
 
@@ -44,19 +44,19 @@ arbitrary-support GRS code.
 
 | Errors | `key-equation-engine` BM (`µs`) | `grs-codec` (`µs`) | `gf256` `rs255w223` (`µs`) | `reed-solomon` (`µs`) |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 4.31 / 10.7 | 7.32 / 16.0 | 52.2 / 84.3 | 42.0 / 69.4 |
-| 16 | 5.47 / 12.9 | 9.76 / 20.3 | 58.5 / 95.3 | 46.9 / 77.8 |
+| 8 | 1.03 / 1.97 | 1.25 / 2.45 | 52.2 / 84.6 | 41.7 / 69.5 |
+| 16 | 1.63 / 3.01 | 2.58 / 5.13 | 59.1 / 95.7 | 46.8 / 77.9 |
 
 ## Shard erasure coding over GF(2^8)
 
 | Operation | Geometry | `grs-codec` full (`µs`) | `grs-codec` parity / missing (`µs`) | ISA-L (`µs`) | `klauspost/reedsolomon` (`µs`) | `reed-solomon-turbo` (`µs`) | `reed-solomon-erasure` (`µs`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Encode | 20/16 × 1 KiB | 0.713 / 0.931 | 0.358 / 0.435 | 0.440 / 0.441 | 1.19 / 1.80 | 0.385 / 0.475 | 1.40 / 2.27 |
-| Recover | 20/16 × 1 KiB | 0.648 / 0.868 | 0.386 / 0.473 | 0.440 / 0.447 | 1.53 / 2.60 | 0.443 / 0.541 | 1.59 / 2.48 |
-| Encode | 40/32 × 4 KiB | 8.82 / 10.2 | 5.45 / 6.09 | 7.29 / 8.79 | 14.5 / 22.9 | 6.55 / 7.24 | 21.4 / 33.8 |
-| Recover | 40/32 × 4 KiB | 8.74 / 9.89 | 5.57 / 6.25 | 7.58 / 9.08 | 15.6 / 23.9 | 6.65 / 7.51 | 22.0 / 34.6 |
-| Encode | 192/128 × 4 KiB | 128 / 172 | 93.1 / 156 | 257 / 266 | 472 / 733 | 202 / 220 | 722 / 1,176 |
-| Recover | 192/128 × 4 KiB | 201 / 217 | 180 / 203 | 234 / 242 | 465 / 723 | 201 / 220 | 723 / 1,164 |
+| Encode | 20/16 × 1 KiB | 0.644 / 0.873 | 0.358 / 0.426 | 0.440 / 0.448 | 1.19 / 1.80 | 0.386 / 0.479 | 1.39 / 2.17 |
+| Recover | 20/16 × 1 KiB | 0.672 / 0.934 | 0.377 / 0.481 | 0.443 / 0.447 | 1.53 / 2.59 | 0.423 / 0.548 | 1.59 / 2.61 |
+| Encode | 40/32 × 4 KiB | 8.80 / 10.3 | 5.42 / 6.11 | 7.42 / 8.86 | 14.5 / 23.8 | 6.59 / 7.56 | 21.6 / 36.5 |
+| Recover | 40/32 × 4 KiB | 8.85 / 9.88 | 5.58 / 6.15 | 8.21 / 8.97 | 15.1 / 24.3 | 6.65 / 7.61 | 21.9 / 34.7 |
+| Encode | 192/128 × 4 KiB | 72.2 / 108 | 53.6 / 80.1 | 270 / 268 | 476 / 735 | 218 / 239 | 721 / 1,174 |
+| Recover | 192/128 × 4 KiB | 184 / 247 | 166 / 218 | 257 / 258 | 466 / 725 | 215 / 238 | 724 / 1,165 |
 
 ## Shard erasure coding over GF(2^16)
 
@@ -66,14 +66,14 @@ GF(2^16) codec.
 
 | Operation | Geometry | `grs-codec` full (`µs`) | `grs-codec` parity / missing (`µs`) | `klauspost/reedsolomon` Leopard16 (`µs`) | `reed-solomon-simd` (`µs`) | `reed-solomon-erasure` (`µs`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Encode | 20/16 × 1 KiB | 1.04 / 1.71 | 0.741 / 0.983 | 0.615 / 1.02 | 0.899 / 1.62 | 21.3 / 46.1 |
-| Recover | 20/16 × 1 KiB | 1.05 / 1.67 | 0.775 / 1.05 | 426 / 900 | 136 / 245 | 21.6 / 43.2 |
-| Encode | 40/32 × 4 KiB | 13.7 / 17.2 | 11.5 / 12.8 | 6.75 / 11.7 | 10.6 / 17.9 | 337 / 732 |
-| Recover | 40/32 × 4 KiB | 13.6 / 16.8 | 11.7 / 13.2 | 452 / 939 | 179 / 325 | 337 / 684 |
-| Encode | 256/128 × 4 KiB | 133 / 193 | 139 / 192 | 76.6 / 131 | 130 / 199 | - / - |
-| Recover | 256/128 × 4 KiB | 289 / 446 | 311 / 409 | 607 / 1,159 | 458 / 834 | - / - |
-| Encode | 2048/1024 × 1 KiB | 432 / 612 | 373 / 473 | 238 / 359 | 464 / 549 | - / - |
-| Recover | 2048/1024 × 1 KiB | 797 / 1,107 | 887 / 1,186 | 1,072 / 1,752 | 1,892 / 2,133 | - / - |
+| Encode | 20/16 × 1 KiB | 1.02 / 1.70 | 0.770 / 0.998 | 0.592 / 0.985 | 0.909 / 1.64 | 21.4 / 44.6 |
+| Recover | 20/16 × 1 KiB | 1.04 / 1.72 | 0.760 / 1.04 | 426 / 902 | 137 / 245 | 21.6 / 43.4 |
+| Encode | 40/32 × 4 KiB | 13.8 / 17.3 | 11.4 / 13.1 | 6.99 / 11.3 | 11.2 / 18.6 | 337 / 709 |
+| Recover | 40/32 × 4 KiB | 13.7 / 16.9 | 11.7 / 13.3 | 452 / 939 | 188 / 327 | 338 / 684 |
+| Encode | 256/128 × 4 KiB | 113 / 146 | 90.3 / 116 | 77.3 / 129 | 120 / 194 | - / - |
+| Recover | 256/128 × 4 KiB | 235 / 308 | 215 / 279 | 606 / 1,159 | 564 / 890 | - / - |
+| Encode | 2048/1024 × 1 KiB | 303 / 414 | 261 / 349 | 239 / 359 | 459 / 590 | - / - |
+| Recover | 2048/1024 × 1 KiB | 730 / 1,047 | 686 / 986 | 1,072 / 1,750 | 1,962 / 2,069 | - / - |
 
 ## Matched tiers on the i5-1135G7: `simd512`
 
@@ -83,44 +83,49 @@ in that session.
 
 | Field | Operation | Geometry | `grs-codec` parity / missing, `v3_gfni_crypto` (`µs`) | `grs-codec` parity / missing, `v4x` (`µs`) | Fastest competitor (`µs`) |
 | --- | --- | --- | ---: | ---: | ---: |
-| GF(2^8) | Encode | 20/16 × 1 KiB | 0.741 | 0.435 | 0.441 (ISA-L) |
-| GF(2^8) | Recover | 20/16 × 1 KiB | 0.670 | 0.473 | 0.447 (ISA-L) |
-| GF(2^8) | Encode | 40/32 × 4 KiB | 11.8 | 6.09 | 7.24 (`reed-solomon-turbo`) |
-| GF(2^8) | Recover | 40/32 × 4 KiB | 11.7 | 6.25 | 7.51 (`reed-solomon-turbo`) |
-| GF(2^8) | Encode | 192/128 × 4 KiB | 158 | 156 | 220 (`reed-solomon-turbo`) |
-| GF(2^8) | Recover | 192/128 × 4 KiB | 345 | 203 | 220 (`reed-solomon-turbo`) |
-| GF(2^16) | Encode | 20/16 × 1 KiB | 1.29 | 0.983 | 1.02 (`klauspost/reedsolomon`) |
-| GF(2^16) | Recover | 20/16 × 1 KiB | 1.33 | 1.05 | 43.2 (`reed-solomon-erasure`) |
-| GF(2^16) | Encode | 40/32 × 4 KiB | 21.3 | 12.8 | 11.7 (`klauspost/reedsolomon`) |
-| GF(2^16) | Recover | 40/32 × 4 KiB | 21.2 | 13.2 | 325 (`reed-solomon-simd`) |
-| GF(2^16) | Encode | 256/128 × 4 KiB | 167 | 192 | 131 (`klauspost/reedsolomon`) |
-| GF(2^16) | Recover | 256/128 × 4 KiB | 388 | 409 | 834 (`reed-solomon-simd`) |
-| GF(2^16) | Encode | 2048/1024 × 1 KiB | 490 | 473 | 359 (`klauspost/reedsolomon`) |
-| GF(2^16) | Recover | 2048/1024 × 1 KiB | 1,258 | 1,186 | 1,752 (`klauspost/reedsolomon`) |
-| GF(2^8) | RS(255, 223), 8 errors | — | 16.0 | 16.0 | 69.4 (`reed-solomon`) |
-| GF(2^8) | RS(255, 223), 16 errors | — | 20.4 | 20.3 | 77.8 (`reed-solomon`) |
+| GF(2^8) | Encode | 20/16 × 1 KiB | 0.676 | 0.426 | 0.448 (ISA-L) |
+| GF(2^8) | Recover | 20/16 × 1 KiB | 0.670 | 0.481 | 0.447 (ISA-L) |
+| GF(2^8) | Encode | 40/32 × 4 KiB | 11.4 | 6.11 | 7.56 (`reed-solomon-turbo`) |
+| GF(2^8) | Recover | 40/32 × 4 KiB | 12.0 | 6.15 | 7.61 (`reed-solomon-turbo`) |
+| GF(2^8) | Encode | 192/128 × 4 KiB | 90.4 | 80.1 | 239 (`reed-solomon-turbo`) |
+| GF(2^8) | Recover | 192/128 × 4 KiB | 235 | 218 | 238 (`reed-solomon-turbo`) |
+| GF(2^16) | Encode | 20/16 × 1 KiB | 1.32 | 0.998 | 0.985 (`klauspost/reedsolomon`) |
+| GF(2^16) | Recover | 20/16 × 1 KiB | 1.33 | 1.04 | 43.4 (`reed-solomon-erasure`) |
+| GF(2^16) | Encode | 40/32 × 4 KiB | 20.4 | 13.1 | 11.3 (`klauspost/reedsolomon`) |
+| GF(2^16) | Recover | 40/32 × 4 KiB | 20.7 | 13.3 | 327 (`reed-solomon-simd`) |
+| GF(2^16) | Encode | 256/128 × 4 KiB | 134 | 116 | 129 (`klauspost/reedsolomon`) |
+| GF(2^16) | Recover | 256/128 × 4 KiB | 338 | 279 | 890 (`reed-solomon-simd`) |
+| GF(2^16) | Encode | 2048/1024 × 1 KiB | 413 | 349 | 359 (`klauspost/reedsolomon`) |
+| GF(2^16) | Recover | 2048/1024 × 1 KiB | 1,150 | 986 | 1,750 (`klauspost/reedsolomon`) |
+| GF(2^8) | RS(255, 223), 8 errors | — | 2.43 | 2.45 | 69.5 (`reed-solomon`) |
+| GF(2^8) | RS(255, 223), 16 errors | — | 5.06 | 5.13 | 77.9 (`reed-solomon`) |
 
 ## Unstable Cells
 
 | Host | Cell | Note |
 | --- | --- | --- |
-| i7-12700K | GF(2^16) encode 256/128 × 4 KiB (`grs-codec` parity) | Bimodal: 139 in the Rust-competitor process, 110 in the native-harness process of the same session. |
-| i7-12700K | GF(2^16) rows (`reed-solomon-erasure`) | About half of the values measured in an earlier session on the same host. |
-| i7-12700K | GF(2^16) encode 40/32 × 4 KiB (`reed-solomon-simd`) | Varies across sessions on this host by more than its gap to `grs-codec`. |
+| i7-12700K | GF(2^8) encode / recover 40/32 × 4 KiB (`grs-codec` parity / missing) | Reports 5.42 / 5.58 in the Rust-competitor process vs 6.03 / 6.07 in the native-harness process of the same session. |
+| i7-12700K | GF(2^8) encode / recover 192/128 × 4 KiB (`grs-codec` parity / missing) | Varies between rounds (53.7 / 65.2 encode and 151 / 180 recover across the two harnesses). |
+| i7-12700K | GF(2^16) encode 256/128 × 4 KiB & 2048/1024 × 1 KiB (`grs-codec` parity) | Spread of ~10% between ABBA rounds (`83.7–97.0` and `247–275`). |
+| i5-1135G7 | GF(2^16) encode / recover 256/128 × 4 KiB & 2048/1024 × 1 KiB (`grs-codec` parity / missing) | Spread of ~10% between ABBA rounds due to laptop thermal/boost drift. |
 
 ## Caveats & Measurement Details
 
-- `grs-codec` is not the fastest library in these rows:
+- `grs-codec` is not the fastest library in every row:
   - GF(2^16) encode: `klauspost/reedsolomon` Leopard16 is faster at every
-    geometry on the i7-12700K and at 40/32, 256/128, and 2048/1024 on the
-    i5-1135G7; `reed-solomon-simd` is also faster on the i7-12700K at 40/32
-    and 256/128.
+    geometry on the i7-12700K and at 20/16 and 40/32 on the i5-1135G7 (while
+    `grs-codec` leads at 256/128 and 2048/1024 on the i5-1135G7).
   - GF(2^8) 20/16 recovery on the i5-1135G7, where ISA-L is faster.
   - The RS(255, 223) panel, where `key-equation-engine`'s narrow-sense
     Berlekamp–Massey decoder is faster than `grs-codec`'s general GRS decoder.
+- On the i5-1135G7, lowering the shared additive `butterfly_weight` to `12`
+  moves GF(2^8) 192/128 encode to `m = 64` (faster on both hosts) and opts
+  GF(2^8) 192/128 recovery into `AdditiveRecoverer`, which is faster on the
+  i7-12700K (`v3_gfni_crypto`) and slightly slower than the dense route on the
+  i5-1135G7 (`v4x`).
 - On the i5-1135G7, the default build (`v3_gfni_crypto`) is additionally
   slower than `reed-solomon-turbo` and ISA-L in GF(2^8) 20/16 and 40/32 encode
-  and recovery and in 192/128 recovery (matched-tier table).
+  and recovery (matched-tier table).
 - ISA-L uses its Cauchy generator (`gf_gen_cauchy1_matrix`) and prepared
   decode tables: the surviving-row inverse is computed once per erasure
   pattern outside the timed region, as `grs-codec`'s recovery plan is.

@@ -29,13 +29,13 @@ simd512 = ["simd", "fgf/simd512", "butterfly-fft/simd512", "linear-code/simd512"
 matrix = ["linear-code/matrix", "dep:gfm"]
 
 [dependencies]
-fgf = { version = "4.4.0", default-features = false, features = ["alloc"] }
-butterfly-fft = { version = "2.0.6", default-features = false }
-gfm = { version = "2.2.2", default-features = false, optional = true }
-linear-code = { version = "0.1.0", default-features = false }
-poly-ring = { version = "2.2.0", default-features = false }
-structmat = { version = "1.0.2", default-features = false }
-key-equation-engine = { version = "0.1.0", default-features = false }
+fgf = { version = "4.5.0", default-features = false, features = ["alloc"] }
+butterfly-fft = { version = "2.1.0", default-features = false }
+gfm = { version = "2.3.0", default-features = false, optional = true }
+linear-code = { version = "0.2.1", default-features = false }
+poly-ring = { version = "2.5.0", default-features = false }
+structmat = { version = "1.1.0", default-features = false }
+key-equation-engine = { version = "0.1.1", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }

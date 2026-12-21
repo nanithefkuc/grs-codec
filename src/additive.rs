@@ -15,9 +15,17 @@ use crate::{
     batch::with_stack_tile,
     code::{GrsCode, ProjectivePoint},
 };
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use butterfly_fft::transform::TransformPlan;
 use fgf::{Elem, FieldBuffer, FieldElem, binary::BinaryField, ops};
+
+/// L1-resident working set target for active additive-FFT coset rows.
+const L1_WORKING_BYTES: usize = 32 * 1024;
+/// Minimum per-row chunk width before stepping up from L1 to L2 residency so
+/// per-call transform overhead does not dominate.
+const MIN_L1_CHUNK_BYTES: usize = 2 * 1024;
+/// L2-resident working set target for wide additive-FFT schedules.
+const L2_WORKING_BYTES: usize = 512 * 1024;
 
 /// Type-erased additive parity schedule, so `batch::ShardEncoder` stays
 /// generic over every `FieldBuffer` while only binary fields construct one.
@@ -58,12 +66,13 @@ fn subspace_vanishing<F: FieldBuffer>(m: usize, x: Elem<F>) -> Elem<F> {
 
 /// Cost of one butterfly over a pair of rows, in units of one prepared
 /// multiply-accumulate row operation of the dense matrix kernels (scaled by
-/// four). Byte-row butterflies make a full read/write pass per layer, while the
-/// register-blocked matrix kernels read each source once per output block, and
-/// the one-byte matrix kernels are the cheaper of the two widths, so a
-/// butterfly weighs more against them.
+/// four). Calibrated on both Golden Cove (`v3_gfni_crypto`) and Willow Cove
+/// (`v4x`) with `butterfly-fft` 2.1.0's radix-4 fused layers and AVX-512
+/// kernels so wide binary codes select the measured fastest coset size while
+/// keeping small geometries on the dense matrix route.
 fn butterfly_weight<F: FieldBuffer>() -> usize {
-    if F::BYTES == 1 { 48 } else { 16 }
+    let _ = core::marker::PhantomData::<F>;
+    12
 }
 
 /// Estimated cost (in quarter matrix row operations) of the additive schedule
@@ -157,13 +166,8 @@ impl<F: BinaryField + FieldBuffer> AdditiveParity<F> for AdditiveEncoder<F> {
         let m = self.m;
         let data_cosets = self.data_plans.len();
         let in_place = data_cosets == 1 && self.parity_plans.len() == 1;
-        let rows = self.k
-            + if in_place {
-                0
-            } else {
-                self.parity_plans.len() * m
-            };
-        with_row_scratch::<F>(rows, bytes, |scratch, chunk| {
+        let rows = self.k + if in_place { 0 } else { m };
+        with_encode_scratch::<F>(rows, bytes, |scratch, chunk| {
             let mut offset = 0;
             while offset < bytes {
                 let len = chunk.min(bytes - offset);
@@ -179,7 +183,7 @@ impl<F: BinaryField + FieldBuffer> AdditiveParity<F> for AdditiveEncoder<F> {
                     let block: &mut [u8] = if in_place {
                         &mut *info
                     } else {
-                        let block = &mut combined[g * m * len..(g + 1) * m * len];
+                        let block = &mut combined[..m * len];
                         if data_cosets == 1 {
                             block.copy_from_slice(info);
                         } else {
@@ -220,6 +224,7 @@ pub(crate) trait AdditiveRecovery<F: FieldBuffer>: Send + Sync + core::fmt::Debu
         received: &[&[u8]],
         bytes: usize,
         col_ok: Option<&mut [bool]>,
+        scratch: &mut Vec<u8>,
         emit: &mut RecoveredRow<'_>,
     );
 }
@@ -329,80 +334,111 @@ impl<F: BinaryField + FieldBuffer> AdditiveRecovery<F> for AdditiveRecoverer<F> 
         received: &[&[u8]],
         bytes: usize,
         mut col_ok: Option<&mut [bool]>,
+        scratch: &mut Vec<u8>,
         emit: &mut RecoveredRow<'_>,
     ) {
         let size = self.plan.size();
-        with_row_scratch::<F>(size, bytes, |scratch, chunk| {
-            let mut offset = 0;
-            while offset < bytes {
-                let len = chunk.min(bytes - offset);
-                let rows = &mut scratch[..size * len];
-                for (index, scale) in &self.survivors {
-                    ops::mul_into_with::<F>(
-                        &mut rows[index * len..(index + 1) * len],
-                        scale,
-                        &received[*index][offset..offset + len],
-                    );
-                }
-                for &index in &self.vanished {
-                    rows[index * len..(index + 1) * len].fill(0);
-                }
-                self.plan.inverse_bytes(rows, len);
-                let mask = match col_ok.as_deref_mut() {
-                    Some(flags) => {
-                        let columns = &mut flags[offset / F::BYTES..(offset + len) / F::BYTES];
-                        let mut consistent = true;
-                        for row in rows[self.degree_bound * len..].chunks_exact(len) {
-                            if ops::is_zero::<F>(row) {
-                                continue;
-                            }
-                            consistent = false;
-                            for (ok, lane) in columns.iter_mut().zip(row.chunks_exact(F::BYTES)) {
-                                if !F::decode(lane).is_zero() {
-                                    *ok = false;
-                                }
+        let chunk = choose_chunk_bytes::<F>(size, bytes);
+        let needed = size * chunk;
+        if scratch.len() < needed {
+            scratch.resize(needed, 0);
+        }
+        let mut offset = 0;
+        while offset < bytes {
+            let len = chunk.min(bytes - offset);
+            let rows = &mut scratch[..size * len];
+            for (index, scale) in &self.survivors {
+                ops::mul_into_with::<F>(
+                    &mut rows[index * len..(index + 1) * len],
+                    scale,
+                    &received[*index][offset..offset + len],
+                );
+            }
+            for &index in &self.vanished {
+                rows[index * len..(index + 1) * len].fill(0);
+            }
+            self.plan.inverse_bytes(rows, len);
+            let mask = match col_ok.as_deref_mut() {
+                Some(flags) => {
+                    let columns = &mut flags[offset / F::BYTES..(offset + len) / F::BYTES];
+                    let mut consistent = true;
+                    for row in rows[self.degree_bound * len..].chunks_exact(len) {
+                        if ops::is_zero::<F>(row) {
+                            continue;
+                        }
+                        consistent = false;
+                        for (ok, lane) in columns.iter_mut().zip(row.chunks_exact(F::BYTES)) {
+                            if !F::decode(lane).is_zero() {
+                                *ok = false;
                             }
                         }
-                        (!consistent).then_some(&*columns)
                     }
-                    None => None,
-                };
-                self.plan.derivative_plus_identity_bytes(rows, len);
-                self.plan.forward_bytes_selected(rows, len, &self.erased);
-                for (ordinal, (&index, scale)) in self
-                    .erased
-                    .iter()
-                    .zip(&self.inverse_derivatives)
-                    .enumerate()
-                {
-                    let row = &mut rows[index * len..(index + 1) * len];
-                    ops::mul_assign_with::<F>(row, scale);
-                    emit(ordinal, offset, row, mask);
+                    (!consistent).then_some(&*columns)
                 }
-                offset += len;
+                None => None,
+            };
+            self.plan.derivative_plus_identity_bytes(rows, len);
+            self.plan.forward_bytes_selected(rows, len, &self.erased);
+            for (ordinal, (&index, scale)) in self
+                .erased
+                .iter()
+                .zip(&self.inverse_derivatives)
+                .enumerate()
+            {
+                let row = &mut rows[index * len..(index + 1) * len];
+                ops::mul_assign_with::<F>(row, scale);
+                emit(ordinal, offset, row, mask);
             }
-        });
+            offset += len;
+        }
     }
 }
 
-/// Run `f` on `rows` scratch rows of `chunk` bytes each, tiling the column
-/// range. Moderate schedules keep the scratch on the stack; when that would
-/// cut rows below a few kilobytes, per-call transform overhead dominates, so
-/// the scratch moves to one heap block per call that holds wide row chunks.
-fn with_row_scratch<F: FieldBuffer>(rows: usize, bytes: usize, f: impl FnOnce(&mut [u8], usize)) {
-    const STACK_BYTES: usize = 32 * 1024;
-    const MIN_STACK_CHUNK: usize = 2 * 1024;
-    const HEAP_BYTES: usize = 1024 * 1024;
+/// Select an L1/L2-resident per-row chunk width aligned to 64 field elements
+/// so active coset rows stay resident without starving butterfly row width.
+fn choose_chunk_bytes<F: FieldBuffer>(rows: usize, bytes: usize) -> usize {
     let align = 64 * F::BYTES;
     let whole = rows.saturating_mul(bytes);
-    if whole <= STACK_BYTES {
-        return with_stack_tile(whole, |tile| f(tile, bytes));
+    if whole <= L1_WORKING_BYTES {
+        return bytes;
     }
-    let chunk = STACK_BYTES / rows / align * align;
-    if chunk >= align && chunk >= bytes.min(MIN_STACK_CHUNK) {
-        return with_stack_tile(rows * chunk, |tile| f(tile, chunk));
+    let l1_chunk = L1_WORKING_BYTES / rows / align * align;
+    if l1_chunk >= align && l1_chunk >= bytes.min(MIN_L1_CHUNK_BYTES) {
+        return l1_chunk;
     }
-    let chunk = bytes.min((HEAP_BYTES / rows / align * align).max(align));
-    let mut heap = vec![0u8; rows * chunk];
-    f(&mut heap, chunk);
+    let l2_chunk = (L2_WORKING_BYTES / rows / align * align).max(align);
+    bytes.min(l2_chunk)
+}
+
+/// Run `f` on `rows` scratch rows of `chunk` bytes each, reusing a per-thread
+/// buffer on `std` targets so steady-state `ShardEncoder` calls allocate zero
+/// bytes without changing the `Send + Sync` `&self` API.
+fn with_encode_scratch<F: FieldBuffer>(
+    rows: usize,
+    bytes: usize,
+    f: impl FnOnce(&mut [u8], usize),
+) {
+    let chunk = choose_chunk_bytes::<F>(rows, bytes);
+    let needed = rows * chunk;
+    if needed <= L1_WORKING_BYTES {
+        return with_stack_tile(needed, |tile| f(tile, chunk));
+    }
+    #[cfg(feature = "std")]
+    {
+        std::thread_local! {
+            static ENCODE_SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
+        }
+        ENCODE_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            if scratch.len() < needed {
+                scratch.resize(needed, 0);
+            }
+            f(&mut scratch[..needed], chunk);
+        });
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let mut heap = alloc::vec![0u8; needed];
+        f(&mut heap, chunk);
+    }
 }
