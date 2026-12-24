@@ -39,6 +39,7 @@ key-equation-engine = { version = "0.1.1", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.1" }
 gf256 = { version = "0.3", features = ["rs"] }
 reed-solomon = "0.2.1"
 reed-solomon-erasure = { version = "6.0.0", features = ["simd-accel"] }

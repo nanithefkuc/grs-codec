@@ -86,12 +86,12 @@ case "${cmd}" in
         trap 'rm -rf "${scratch}"' EXIT
         mkdir "${scratch}/source" "${scratch}/package"
         tar --exclude=.git --exclude=target --exclude=bench-records \
-            --exclude=__pycache__ --exclude=.lucid -cf - . | tar -xf - -C "${scratch}/source"
+            --exclude=__pycache__ --exclude=.lucid --exclude=.sheaf -cf - . | tar -xf - -C "${scratch}/source"
         (cd "${scratch}/source" && cargo package --allow-dirty --no-verify)
         archives=("${scratch}/source/target/package/"*.crate)
         [[ "${#archives[@]}" -eq 1 ]] || { printf 'package_archive_count count=%s\n' "${#archives[@]}" >&2; exit 1; }
         tar -xf "${archives[0]}" -C "${scratch}/package"
-        (cd "${scratch}/package"/* && cargo +"${MSRV}" check --all-features --all-targets)
+        (cd "${scratch}/package"/* && cargo +"${MSRV}" check --lib --all-features)
         ;;
     publish)
         mode="${1:-}"

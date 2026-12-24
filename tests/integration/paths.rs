@@ -17,24 +17,15 @@ use linear_code::{
     code::{Code, Encoder, Membership},
     decode::{ErasureDecoder, UniqueDecoder},
 };
+use wchannel::pattern::PatternSampler;
+use wchannel::rng::{Domain, FrameAddress, Seed};
+use wchannel::symbol::SymbolChannel;
 
 type F7 = FiniteField<7, 1>;
 type Gf256 = FiniteField<2, 8, Polynomial<RS>>;
 
 fn e7(i: u128) -> Elem<F7> {
     Elem::<F7>::from_index(i).unwrap()
-}
-
-/// Deterministic 64-bit LCG (Knuth MMIX constants).
-struct Lcg(u64);
-impl Lcg {
-    fn next(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        self.0 >> 33
-    }
 }
 
 fn encode_coefficients<F: FieldBuffer>(code: &GrsCode<F>, message: &[Elem<F>]) -> Vec<Elem<F>> {
@@ -123,27 +114,37 @@ fn erased_infinity_with_an_error_decodes_within_the_bound() {
 #[test]
 fn errors_only_decoding_beyond_the_radius_never_returns_a_far_word() {
     let code = GrsCode::<Gf256>::indexed(255, 223, false);
-    let mut rng = Lcg(0x5eed);
-    let message: Vec<_> = (0..223)
-        .map(|_| Elem::<Gf256>::from_index(u128::from(rng.next() as u8)).unwrap())
+    let seed = Seed::new(0x5eed);
+    let mut msg_bytes = [0u8; 223];
+    seed.stream(0)
+        .rng(Domain::Source)
+        .fill_bytes(&mut msg_bytes);
+    let message: Vec<_> = msg_bytes
+        .iter()
+        .map(|&b| Elem::<Gf256>::from_index(u128::from(b)).unwrap())
         .collect();
     let sent = encode_coefficients(&code, &message);
+    let sent_raw: Vec<u8> = sent.iter().map(|s| s.to_index() as u8).collect();
     let mut ws = code.decode_workspace().unwrap();
     let mut membership = code.workspace().unwrap();
     let mut undecodable = 0;
-    for weight in (17..=120).chain(17..=40) {
-        let mut received = sent.clone();
-        let mut hit = vec![false; 255];
-        let mut placed = 0;
-        while placed < weight {
-            let pos = (rng.next() % 255) as usize;
-            if !hit[pos] {
-                hit[pos] = true;
-                let delta = 1 + (rng.next() % 255) as u128;
-                received[pos] += Elem::<Gf256>::from_index(delta).unwrap();
-                placed += 1;
-            }
-        }
+    let mut scratch = vec![0usize; 255];
+    for (frame, weight) in (17..=120).chain(17..=40).enumerate() {
+        let key = seed.frame(FrameAddress {
+            link: 1,
+            frame: frame as u64,
+        });
+        let mut positions = vec![0usize; weight];
+        PatternSampler::new(key).support_into(255, &mut positions, &mut scratch);
+        let mut rx_raw = sent_raw.clone();
+        SymbolChannel::qsc(key, 256, 0.0)
+            .unwrap()
+            .substitute_at_in_place(&mut rx_raw, &positions)
+            .unwrap();
+        let received: Vec<Elem<Gf256>> = rx_raw
+            .iter()
+            .map(|&b| Elem::<Gf256>::from_index(u128::from(b)).unwrap())
+            .collect();
         let mut out = vec![Elem::<Gf256>::ZERO; 255];
         match code.decode_into(&received, &[], &mut out, &mut ws) {
             Ok(report) => {
@@ -291,28 +292,39 @@ fn empty_shard_payloads_report_the_plan_and_write_nothing() {
 #[test]
 fn gao_decoding_beyond_the_radius_never_returns_a_far_word() {
     // Infinity-bearing codes, and every erasure pattern, use the Gao decoder.
-    let mut rng = Lcg(0xdec0de);
-    for (extended, erased) in [(true, &[][..]), (true, &[0][..]), (false, &[3][..])] {
+    let seed = Seed::new(0xdec0de);
+    for (case_idx, (extended, erased)) in [(true, &[][..]), (true, &[0][..]), (false, &[3][..])]
+        .into_iter()
+        .enumerate()
+    {
         let length = if extended { 8 } else { 7 };
         let code = GrsCode::<F7>::indexed(length, 2, extended);
         let radius = (length - 2 - erased.len()) / 2;
         let sent = encode_coefficients(&code, &[e7(3), e7(6)]);
+        let sent_raw: Vec<u8> = sent.iter().map(|s| s.to_index() as u8).collect();
+        let eligible: Vec<usize> = (0..length).filter(|i| !erased.contains(i)).collect();
+        let mut scratch = vec![0usize; eligible.len()];
         let mut ws = code.decode_workspace().unwrap();
         let mut membership = code.workspace().unwrap();
         let mut undecodable = 0;
-        for trial in 0..200 {
-            let mut received = sent.clone();
+        for trial in 0..200usize {
+            let key = seed.frame(FrameAddress {
+                link: case_idx as u64,
+                frame: trial as u64,
+            });
             let weight = radius + 1 + trial % (length - erased.len() - radius);
-            let mut placed = 0;
-            let mut hit = vec![false; length];
-            while placed < weight {
-                let pos = (rng.next() % length as u64) as usize;
-                if !hit[pos] && !erased.contains(&pos) {
-                    hit[pos] = true;
-                    received[pos] += e7(1 + u128::from(rng.next() % 6));
-                    placed += 1;
-                }
-            }
+            let mut positions = vec![0usize; weight];
+            PatternSampler::new(key).support_in_subset_into(
+                &eligible,
+                &mut positions,
+                &mut scratch,
+            );
+            let mut rx_raw = sent_raw.clone();
+            SymbolChannel::qsc(key, 7, 0.0)
+                .unwrap()
+                .substitute_at_in_place(&mut rx_raw, &positions)
+                .unwrap();
+            let received: Vec<Elem<F7>> = rx_raw.iter().map(|&s| e7(u128::from(s))).collect();
             let mut out = vec![e7(0); length];
             match code.decode_into(&received, erased, &mut out, &mut ws) {
                 Ok(report) => {
@@ -419,23 +431,28 @@ fn received_with_failing_column(
 ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, usize) {
     // Search a deterministic error pattern the scalar decoder rejects.
     let encoded = shard_rows(code, &[[1, 2], [3, 4], [6, 0]]);
-    let mut rng = Lcg(0xfa11);
+    let seed = Seed::new(0xfa11);
     let mut ws = code.decode_workspace().unwrap();
-    loop {
-        let mut word: Vec<Elem<F7>> = encoded.iter().map(|row| e7(u128::from(row[1]))).collect();
-        for _ in 0..4 {
-            let pos = (rng.next() % 6) as usize;
-            word[pos] += e7(1 + u128::from(rng.next() % 6));
-        }
+    let mut scratch = [0usize; 6];
+    let mut er_flags = [false; 6];
+    for frame in 0u64.. {
+        let key = seed.frame(FrameAddress { link: 0, frame });
+        let mut col_raw: Vec<u8> = encoded.iter().map(|row| row[1]).collect();
+        SymbolChannel::qsc(key, 7, 0.0)
+            .unwrap()
+            .fixed_weight_in_place(&mut col_raw, 4, 0, &mut er_flags, &mut scratch)
+            .unwrap();
+        let word: Vec<Elem<F7>> = col_raw.iter().map(|&s| e7(u128::from(s))).collect();
         let mut out = vec![e7(0); 6];
         if code.decode_into(&word, erased, &mut out, &mut ws) == Err(Error::Undecodable) {
             let mut received = encoded.clone();
-            for (row, symbol) in received.iter_mut().zip(&word) {
-                row[1] = symbol.to_index() as u8;
+            for (row, &symbol) in received.iter_mut().zip(&col_raw) {
+                row[1] = symbol;
             }
             return (encoded, received, 1);
         }
     }
+    unreachable!()
 }
 
 #[test]
