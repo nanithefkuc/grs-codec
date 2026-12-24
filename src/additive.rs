@@ -70,7 +70,7 @@ fn subspace_vanishing<F: FieldBuffer>(m: usize, x: Elem<F>) -> Elem<F> {
 /// (`v4x`) with `butterfly-fft` 2.1.0's radix-4 fused layers and AVX-512
 /// kernels so wide binary codes select the measured fastest coset size while
 /// keeping small geometries on the dense matrix route.
-fn butterfly_weight<F: FieldBuffer>() -> usize {
+fn butterfly_weight<F: FieldBuffer>() -> u128 {
     let _ = core::marker::PhantomData::<F>;
     12
 }
@@ -81,17 +81,18 @@ fn butterfly_weight<F: FieldBuffer>() -> usize {
 /// copies in and out. A combination is a single-source scaled accumulation
 /// that rereads its destination block, so it weighs more than one
 /// register-blocked matrix row operation.
-fn additive_cost<F: FieldBuffer>(k: usize, parity: usize, m: usize) -> usize {
-    let log_m = m.trailing_zeros() as usize;
-    let data_cosets = k / m;
-    let parity_cosets = parity.div_ceil(m);
-    let butterflies = butterfly_weight::<F>() * (data_cosets + parity_cosets) * (m / 2) * log_m;
+fn additive_cost<F: FieldBuffer>(k: usize, parity: usize, m: usize) -> u128 {
+    let log_m = u128::from(m.trailing_zeros());
+    let data_cosets = (k / m) as u128;
+    let parity_cosets = parity.div_ceil(m) as u128;
+    let m128 = m as u128;
+    let butterflies = butterfly_weight::<F>() * (data_cosets + parity_cosets) * (m128 / 2) * log_m;
     let combine = if data_cosets > 1 {
-        12 * parity_cosets * k
+        12 * parity_cosets * (k as u128)
     } else {
-        parity_cosets.saturating_sub(1) * m
+        parity_cosets.saturating_sub(1) * m128
     };
-    butterflies + combine + k + parity
+    butterflies + combine + (k as u128) + (parity as u128)
 }
 
 impl<F: BinaryField + FieldBuffer> AdditiveEncoder<F> {
@@ -119,7 +120,7 @@ impl<F: BinaryField + FieldBuffer> AdditiveEncoder<F> {
         // Dense cost: one multiply-accumulate row operation per (parity,
         // source). Require a clear margin: near the crossover the dense
         // kernels' better locality wins.
-        if 20 * cost >= 17 * 4 * parity * k {
+        if 20u128 * cost >= 17u128 * 4u128 * (parity as u128) * (k as u128) {
             return None;
         }
         let point = |index: usize| Elem::<F>::from_index(index as u128).expect("support point");
@@ -166,7 +167,8 @@ impl<F: BinaryField + FieldBuffer> AdditiveParity<F> for AdditiveEncoder<F> {
         let m = self.m;
         let data_cosets = self.data_plans.len();
         let in_place = data_cosets == 1 && self.parity_plans.len() == 1;
-        let rows = self.k + if in_place { 0 } else { m };
+        let two_to_one = data_cosets == 2 && self.parity_plans.len() == 1;
+        let rows = self.k + if in_place || two_to_one { 0 } else { m };
         with_encode_scratch::<F>(rows, bytes, |scratch, chunk| {
             let mut offset = 0;
             while offset < bytes {
@@ -182,6 +184,13 @@ impl<F: BinaryField + FieldBuffer> AdditiveParity<F> for AdditiveEncoder<F> {
                     let count = (self.parity - g * m).min(m);
                     let block: &mut [u8] = if in_place {
                         &mut *info
+                    } else if two_to_one {
+                        // With two interpolation nodes, w_0 + w_1 = 1, so
+                        // w_0 * A + w_1 * B = B + w_0 * (A + B) destructively in place.
+                        let (a, b) = info.split_at_mut(m * len);
+                        ops::add_assign::<F>(a, b);
+                        ops::mul_add_with::<F>(b, &self.weights[0], a);
+                        b
                     } else {
                         let block = &mut combined[..m * len];
                         if data_cosets == 1 {
@@ -266,6 +275,222 @@ pub(crate) struct AdditiveRecoverer<F: BinaryField + FieldBuffer> {
     degree_bound: usize,
 }
 
+/// Complete-coset erasure recovery when `n - filled == k` (no surplus rows)
+/// and all surviving coordinates form complete aligned cosets of a bit-basis
+/// subspace `V_m`. Uses shifted inverse transforms over the surviving cosets,
+/// Lagrange combination in `W_m(x)`, and shifted forward transforms over the
+/// cosets containing erased coordinates — avoiding both locator scaling and
+/// the doubled recovery domain.
+#[derive(Debug)]
+pub(crate) struct ShiftedCosetRecoverer<F: BinaryField + FieldBuffer> {
+    k: usize,
+    m: usize,
+    /// `(start_coord, inverse_plan)` for each surviving aligned coset.
+    src_plans: Vec<(usize, TransformPlan<F>)>,
+    /// `(forward_plan, erased_local_offsets_ascending)` per target coset.
+    dst_plans: Vec<(TransformPlan<F>, Vec<usize>)>,
+    /// `weights[g * src_plans.len() + h]`; empty when `src_plans.len() == 1`.
+    weights: Vec<ops::Coeff<F>>,
+}
+
+/// Plan complete-coset shifted recovery when `erased` leaves exactly `k`
+/// survivors partitioned into complete aligned cosets of some `V_m`, rejecting
+/// candidates that lose to dense or `generic_cost` before building schedules.
+fn plan_shifted_recovery<F: BinaryField + FieldBuffer>(
+    code: &GrsCode<F>,
+    erased: &[bool],
+    filled: usize,
+    generic_cost: Option<u128>,
+) -> Option<alloc::boxed::Box<dyn AdditiveRecovery<F>>> {
+    let n = code.points.len();
+    let k = code.k;
+    if n - filled != k {
+        return None;
+    }
+    let max_log = TransformPlan::<F>::MAX_LOG_SIZE.min(k.trailing_zeros() as usize);
+    type CosetSelection = (usize, u128, Vec<usize>, Vec<(usize, Vec<usize>)>);
+    let mut best: Option<CosetSelection> = None;
+    for log_m in 1..=max_log {
+        let m = 1usize << log_m;
+        let num_cosets = n.div_ceil(m);
+        let mut src_cosets = Vec::new();
+        let mut dst_cosets = Vec::new();
+        let mut eligible = true;
+        for c in 0..num_cosets {
+            let start = c * m;
+            let end = (start + m).min(n);
+            let mut surv = 0usize;
+            let mut erased_offs = Vec::new();
+            for (coord, &is_erased) in erased.iter().enumerate().take(end).skip(start) {
+                if is_erased {
+                    erased_offs.push(coord - start);
+                } else {
+                    surv += 1;
+                }
+            }
+            if surv == 0 {
+                if !erased_offs.is_empty() {
+                    dst_cosets.push((c, erased_offs));
+                }
+            } else if surv == m && erased_offs.is_empty() {
+                src_cosets.push(c);
+            } else {
+                eligible = false;
+                break;
+            }
+        }
+        if !eligible || src_cosets.len() * m != k || dst_cosets.is_empty() {
+            continue;
+        }
+        let data_cosets = src_cosets.len() as u128;
+        let target_cosets = dst_cosets.len() as u128;
+        let m128 = m as u128;
+        let log_m128 = u128::from(log_m as u32);
+        let butterflies =
+            butterfly_weight::<F>() * (data_cosets + target_cosets) * (m128 / 2) * log_m128;
+        let combine = if data_cosets > 1 {
+            12 * target_cosets * (k as u128)
+        } else {
+            target_cosets.saturating_sub(1) * m128
+        };
+        let cost = butterflies + combine + (k as u128) + (filled as u128);
+        if best
+            .as_ref()
+            .is_none_or(|&(_, best_cost, _, _)| cost < best_cost)
+        {
+            best = Some((m, cost, src_cosets, dst_cosets));
+        }
+    }
+    let (m, cost, src_cosets, dst_cosets) = best?;
+    if 20u128 * cost >= 17u128 * 4u128 * (filled as u128) * (k as u128) {
+        return None;
+    }
+    if generic_cost.is_some_and(|generic| cost > generic) {
+        return None;
+    }
+    let point = |index: usize| Elem::<F>::from_index(index as u128).expect("support point");
+    let data_cosets = src_cosets.len();
+    let src_plans: Vec<(usize, TransformPlan<F>)> = src_cosets
+        .iter()
+        .map(|&c| (c * m, TransformPlan::new_shifted(m, point(c * m))))
+        .collect();
+    let dst_plans: Vec<(TransformPlan<F>, Vec<usize>)> = dst_cosets
+        .iter()
+        .map(|(c, offs)| (TransformPlan::new_shifted(m, point(c * m)), offs.clone()))
+        .collect();
+    let mut weights = Vec::new();
+    if data_cosets > 1 {
+        let nodes: Vec<Elem<F>> = src_cosets
+            .iter()
+            .map(|&c| subspace_vanishing(m, point(c * m)))
+            .collect();
+        weights.reserve_exact(dst_cosets.len() * data_cosets);
+        for &(c, _) in &dst_cosets {
+            let target = subspace_vanishing(m, point(c * m));
+            for (h, &node) in nodes.iter().enumerate() {
+                let mut weight = Elem::<F>::ONE;
+                for (other, &other_node) in nodes.iter().enumerate() {
+                    if other != h {
+                        weight *= (target + other_node) / (node + other_node);
+                    }
+                }
+                weights.push(ops::Coeff::new(weight));
+            }
+        }
+    }
+    Some(alloc::boxed::Box::new(ShiftedCosetRecoverer {
+        k,
+        m,
+        src_plans,
+        dst_plans,
+        weights,
+    }))
+}
+
+impl<F: BinaryField + FieldBuffer> AdditiveRecovery<F> for ShiftedCosetRecoverer<F> {
+    fn recover(
+        &self,
+        received: &[&[u8]],
+        bytes: usize,
+        _col_ok: Option<&mut [bool]>,
+        scratch: &mut Vec<u8>,
+        emit: &mut RecoveredRow<'_>,
+    ) {
+        let m = self.m;
+        let data_cosets = self.src_plans.len();
+        let in_place = data_cosets == 1 && self.dst_plans.len() == 1;
+        let two_to_one = data_cosets == 2 && self.dst_plans.len() == 1;
+        let rows = self.k + if in_place || two_to_one { 0 } else { m };
+        let chunk = choose_chunk_bytes::<F>(rows, bytes);
+        let needed = rows * chunk;
+        if scratch.len() < needed {
+            scratch.resize(needed, 0);
+        }
+        let mut offset = 0;
+        while offset < bytes {
+            let len = chunk.min(bytes - offset);
+            let (info, combined) = scratch[..rows * len].split_at_mut(self.k * len);
+            for (block, &(start_coord, ref plan)) in
+                info.chunks_exact_mut(m * len).zip(&self.src_plans)
+            {
+                for (row, src) in block
+                    .chunks_exact_mut(len)
+                    .zip(&received[start_coord..start_coord + m])
+                {
+                    row.copy_from_slice(&src[offset..offset + len]);
+                }
+                plan.inverse_bytes(block, len);
+            }
+            let mut ordinal = 0usize;
+            for (g, (plan, erased_offs)) in self.dst_plans.iter().enumerate() {
+                let block: &mut [u8] = if in_place {
+                    &mut *info
+                } else if two_to_one {
+                    let (a, b) = info.split_at_mut(m * len);
+                    ops::add_assign::<F>(a, b);
+                    ops::mul_add_with::<F>(b, &self.weights[0], a);
+                    b
+                } else {
+                    let block = &mut combined[..m * len];
+                    if data_cosets == 1 {
+                        block.copy_from_slice(info);
+                    } else {
+                        let weights = &self.weights[g * data_cosets..(g + 1) * data_cosets];
+                        for (h, (source, weight)) in
+                            info.chunks_exact(m * len).zip(weights).enumerate()
+                        {
+                            if h == 0 {
+                                ops::mul_into_with::<F>(block, weight, source);
+                            } else {
+                                ops::mul_add_with::<F>(block, weight, source);
+                            }
+                        }
+                    }
+                    block
+                };
+                if erased_offs.len() == m {
+                    plan.forward_bytes(block, len);
+                    for (i, row) in block.chunks_exact(len).enumerate() {
+                        emit(ordinal + i, offset, row, None);
+                    }
+                } else {
+                    plan.forward_bytes_selected(block, len, erased_offs);
+                    for (i, &local) in erased_offs.iter().enumerate() {
+                        emit(
+                            ordinal + i,
+                            offset,
+                            &block[local * len..(local + 1) * len],
+                            None,
+                        );
+                    }
+                }
+                ordinal += erased_offs.len();
+            }
+            offset += len;
+        }
+    }
+}
+
 /// Prepare additive recovery for `erased` when the support is the bit prefix
 /// and the estimated cost clearly beats the dense recovery matrix.
 pub(crate) fn plan_recovery<F: BinaryField + FieldBuffer>(
@@ -278,20 +503,21 @@ pub(crate) fn plan_recovery<F: BinaryField + FieldBuffer>(
         return None;
     }
     let size = n.next_power_of_two();
-    if size > TransformPlan::<F>::MAX_SIZE || size > MAX_RECOVERY_DOMAIN {
-        return None;
+    let generic_ok = size <= TransformPlan::<F>::MAX_SIZE && size <= MAX_RECOVERY_DOMAIN;
+    let generic_cost = if generic_ok {
+        let log_size = u128::from(size.trailing_zeros());
+        let size128 = size as u128;
+        let butterflies = butterfly_weight::<F>() * (size128 / 2) * log_size * 3 / 2;
+        let additive = butterflies + 4 * (size128 + (n as u128));
+        (10u128 * additive < 9u128 * 4u128 * (filled as u128) * (code.k as u128))
+            .then_some(additive)
+    } else {
+        None
+    };
+    if let Some(shifted) = plan_shifted_recovery(code, erased, filled, generic_cost) {
+        return Some(shifted);
     }
-    // Quarter matrix row operations: the inverse transform and the selected
-    // forward transform (together about one and a half full transforms of
-    // butterflies), plus the derivative sweep and the survivor/erased
-    // scalings, against one multiply-accumulate per (erased, information)
-    // pair of the dense recovery matrix.
-    let log_size = size.trailing_zeros() as usize;
-    let butterflies = butterfly_weight::<F>() * (size / 2) * log_size * 3 / 2;
-    let additive = butterflies + 4 * (size + n);
-    if 10 * additive >= 9 * 4 * filled * code.k {
-        return None;
-    }
+    generic_cost?;
     let point = |index: usize| Elem::<F>::from_index(index as u128).expect("domain point");
     let vanished: Vec<usize> = (0..size)
         .filter(|&index| index >= n || erased[index])

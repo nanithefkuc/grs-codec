@@ -80,6 +80,33 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
         assert_eq!(received.len(), code.length(), "GRS recovery: input length");
         assert_eq!(out.len(), code.length(), "GRS recovery: output length");
         workspace.check(code);
+        if let Some(map) = &self.encoder.parity_map {
+            let info = self.encoder.information_set();
+            workspace.values.clear();
+            for &coord in info {
+                let sym = received[coord];
+                workspace.values.push(sym);
+                workspace.candidate[coord] = sym;
+            }
+            map.eval_into(
+                &workspace.values,
+                &mut workspace.candidate,
+                &mut workspace.sys_msg_buf,
+            );
+            if self.check_surplus
+                && received
+                    .iter()
+                    .zip(&workspace.candidate)
+                    .zip(&self.erased)
+                    .any(|((&a, &b), &missing)| !missing && a != b)
+            {
+                return Err(Error::NotCodeword);
+            }
+            out.copy_from_slice(&workspace.candidate);
+            return Ok(RecoveryReport {
+                filled: self.filled,
+            });
+        }
         let polynomial = self.encoder.polynomial(received, true, workspace)?;
         algebra::evaluate(code, &polynomial, workspace)?;
         if self.check_surplus

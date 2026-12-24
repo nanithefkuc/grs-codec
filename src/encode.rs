@@ -6,12 +6,122 @@ use crate::{
     syndrome::SyndromeDecoder,
 };
 use alloc::{sync::Arc, vec::Vec};
-use fgf::{Elem, FieldBuffer};
+use fgf::{Elem, FieldBuffer, FieldElem, ops};
 use linear_code::code::{Code, Dimension, Encoder, Membership};
 use poly_ring::{
     eval::{DomainScratch, EvaluationDomain, MultipointScratch, evaluate_multipoint_into},
     poly::Polynomial,
 };
+use structmat::Cauchy;
+
+const MAX_PREPARED_PARITY_BYTES: usize = 65_536;
+
+fn padded_row_bytes<F: FieldBuffer>(elems: usize) -> usize {
+    let logical = elems * F::BYTES;
+    if F::BYTES <= 64 && 64usize.is_multiple_of(F::BYTES) {
+        logical.next_multiple_of(64)
+    } else {
+        logical
+    }
+}
+
+fn fill_zero_lanes<F: FieldBuffer>(tail: &mut [u8]) {
+    for lane in tail.chunks_exact_mut(F::BYTES) {
+        F::encode(lane, Elem::<F>::ZERO);
+    }
+}
+
+/// Bounded packed Cauchy map from ordered affine information symbols directly
+/// to affine parity symbols, avoiding per-call polynomial interpolation.
+#[derive(Debug)]
+pub(crate) struct PreparedParityMap {
+    logical_row: usize,
+    padded_row: usize,
+    pub(crate) parity_coords: Vec<usize>,
+    rows: Vec<u8>,
+}
+
+impl PreparedParityMap {
+    fn try_build<F: FieldBuffer>(
+        code: &GrsCode<F>,
+        information: &[usize],
+        info_points: &[Elem<F>],
+        domain: &EvaluationDomain<F>,
+        parity_coords: &[usize],
+        parity_points: &[Elem<F>],
+    ) -> Result<Option<Self>, Error> {
+        let k = information.len();
+        let p = parity_coords.len();
+        if k == 0 || p == 0 || k > MAX_PREPARED_PARITY_BYTES / F::BYTES {
+            return Ok(None);
+        }
+        let logical_row = k * F::BYTES;
+        let padded_row = padded_row_bytes::<F>(k);
+        let Some(total_bytes) = p.checked_mul(padded_row) else {
+            return Ok(None);
+        };
+        if total_bytes > MAX_PREPARED_PARITY_BYTES {
+            return Ok(None);
+        }
+        let vanishing = domain.vanishing_polynomial()?;
+        let derivative = vanishing.formal_derivative()?;
+        let mut scratch = MultipointScratch::new();
+        let mut w_parity = algebra::reserved(p, "GRS parity vanishing eval")?;
+        evaluate_multipoint_into(&mut w_parity, &vanishing, parity_points, &mut scratch)?;
+        let mut wp_info = algebra::reserved(k, "GRS info derivative eval")?;
+        evaluate_multipoint_into(&mut wp_info, &derivative, info_points, &mut scratch)?;
+        let row_scales: Vec<Elem<F>> = parity_coords
+            .iter()
+            .zip(&w_parity)
+            .map(|(&coord, &wx)| code.scales[coord] * wx)
+            .collect();
+        let col_scales: Vec<Elem<F>> = information
+            .iter()
+            .zip(&wp_info)
+            .map(|(&coord, &wy)| (code.scales[coord] * wy).inv())
+            .collect();
+        let desc = Cauchy::from_points(parity_points, info_points)
+            .expect("distinct GRS parity and info points")
+            .with_scales(&row_scales, &col_scales)
+            .expect("nonzero GRS scales and derivatives");
+        let mut flat = algebra::reserved(p * k, "GRS prepared parity coeffs")?;
+        flat.resize(p * k, Elem::<F>::ZERO);
+        desc.materialize_into(&mut flat);
+        let mut rows = algebra::reserved(total_bytes, "GRS prepared parity packed")?;
+        rows.resize(total_bytes, 0);
+        for (row_dst, row_src) in rows.chunks_exact_mut(padded_row).zip(flat.chunks_exact(k)) {
+            ops::pack::<F>(&mut row_dst[..logical_row], row_src);
+            fill_zero_lanes::<F>(&mut row_dst[logical_row..]);
+        }
+        Ok(Some(Self {
+            logical_row,
+            padded_row,
+            parity_coords: parity_coords.to_vec(),
+            rows,
+        }))
+    }
+
+    pub(crate) fn eval_into<F: FieldBuffer>(
+        &self,
+        info_symbols: &[Elem<F>],
+        dst: &mut [Elem<F>],
+        msg_buf: &mut Vec<u8>,
+    ) {
+        if msg_buf.len() < self.padded_row {
+            msg_buf.resize(self.padded_row, 0);
+        }
+        let packed = &mut msg_buf[..self.padded_row];
+        ops::pack::<F>(&mut packed[..self.logical_row], info_symbols);
+        fill_zero_lanes::<F>(&mut packed[self.logical_row..]);
+        for (row_bytes, &coord) in self
+            .rows
+            .chunks_exact(self.padded_row)
+            .zip(&self.parity_coords)
+        {
+            dst[coord] = ops::dot_product::<F>(row_bytes, packed);
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct OwnedSystematic<F: FieldBuffer> {
@@ -102,6 +212,7 @@ pub struct Workspace<F: FieldBuffer> {
     pub(crate) domain: DomainScratch<F>,
     pub(crate) multipoint: MultipointScratch<F>,
     pub(crate) eval_values: Vec<Elem<F>>,
+    pub(crate) sys_msg_buf: Vec<u8>,
     pub(crate) bound: Option<BoundCode<F>>,
 }
 impl<F: FieldBuffer> Workspace<F> {
@@ -123,6 +234,7 @@ impl<F: FieldBuffer> Workspace<F> {
             domain: DomainScratch::new(),
             multipoint: MultipointScratch::new(),
             eval_values: algebra::reserved(n, "GRS eval values")?,
+            sys_msg_buf: Vec::new(),
             bound: None,
         };
         ws.bind(code)?;
@@ -318,6 +430,7 @@ pub struct SystematicEncoder<'a, F: FieldBuffer> {
     parity_infinity: Option<usize>,
     domain: Option<EvaluationDomain<F>>,
     vanishing: Polynomial<F>,
+    pub(crate) parity_map: Option<PreparedParityMap>,
 }
 impl<'a, F: FieldBuffer> SystematicEncoder<'a, F> {
     fn new(code: &'a GrsCode<F>, information: &[usize]) -> Result<Self, Error> {
@@ -368,7 +481,18 @@ impl<'a, F: FieldBuffer> SystematicEncoder<'a, F> {
         let domain = if points.is_empty() {
             None
         } else {
-            Some(EvaluationDomain::arbitrary(points)?)
+            Some(EvaluationDomain::arbitrary(points.clone())?)
+        };
+        let parity_map = match (&domain, infinity, parity_infinity) {
+            (Some(dom), None, None) => PreparedParityMap::try_build(
+                code,
+                information,
+                &points,
+                dom,
+                &parity_finite,
+                &parity_points,
+            )?,
+            _ => None,
         };
         Ok(Self {
             code,
@@ -380,6 +504,7 @@ impl<'a, F: FieldBuffer> SystematicEncoder<'a, F> {
             parity_infinity,
             domain,
             vanishing,
+            parity_map,
         })
     }
     /// Ordered coordinates at which output equals the message exactly.
@@ -488,6 +613,10 @@ impl<F: FieldBuffer> Encoder for SystematicEncoder<'_, F> {
             out[coord] = val;
         }
         if self.parity_finite.is_empty() && self.parity_infinity.is_none() {
+            return Ok(());
+        }
+        if let Some(map) = &self.parity_map {
+            map.eval_into(message, out, &mut workspace.sys_msg_buf);
             return Ok(());
         }
         let polynomial = self.polynomial(message, false, workspace)?;

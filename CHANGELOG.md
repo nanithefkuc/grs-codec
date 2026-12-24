@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Added shifted complete-coset additive recovery, contiguous-output shard fast paths, single-backend recovery caching (`RecoveryBackend`), bounded prepared affine Cauchy parity maps for scalar systematic encoding and erasure recovery, and 64-byte padded syndrome/Chien buffers with lane-parallel Forney evaluation; refreshed `BENCHMARKS.md`.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added
