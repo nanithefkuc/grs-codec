@@ -3,9 +3,9 @@
 use crate::{
     additive::{self, AdditiveEncoder, AdditiveParity, AdditiveRecovery, RecoveryFactory},
     algebra,
-    code::GrsCode,
+    code::{GrsCode, ProjectivePoint},
     decode::DecodeReport,
-    encode::Workspace,
+    encode::{self, PreparedParityMap, Workspace},
     error::Error,
     recover::RecoveryPlan,
 };
@@ -15,6 +15,7 @@ use linear_code::{
     code::{Code, Encoder},
     decode::UniqueDecoder,
 };
+use poly_ring::eval::EvaluationDomain;
 
 /// Status of one scalar codeword column after shard decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,6 +564,123 @@ fn check_rows_against_received<F: FieldBuffer>(
 
 // --- Cached recovery and clean-column screening state ---
 
+fn sorted_positions(haystack: &[usize], needles: &[usize]) -> Vec<usize> {
+    let mut positions = Vec::with_capacity(needles.len());
+    let mut scan = 0;
+    for &needle in needles {
+        while haystack[scan] != needle {
+            scan += 1;
+        }
+        positions.push(scan);
+        scan += 1;
+    }
+    positions
+}
+
+type PreparedRows<F> = (ChunkedMatrix<F>, Vec<Vec<Elem<F>>>);
+
+fn unpack_parity_subset<F: FieldBuffer>(
+    map: &PreparedParityMap,
+    k: usize,
+    parity_positions: &[usize],
+) -> Result<PreparedRows<F>, Error> {
+    let p = parity_positions.len();
+    if p == 0 {
+        return Ok((ChunkedMatrix { chunks: Vec::new() }, Vec::new()));
+    }
+    let mut vecs = algebra::reserved(p, "GRS shard parity rows")?;
+    let mut row_tmp = algebra::reserved(k, "GRS shard parity row")?;
+    row_tmp.resize(k, Elem::<F>::ZERO);
+    for &pos in parity_positions {
+        map.decode_row_into::<F>(pos, &mut row_tmp);
+        vecs.push(row_tmp.clone());
+    }
+    let mut chunks = Vec::with_capacity(k.div_ceil(SOURCE_STACK_CAP));
+    let mut src_start = 0;
+    while src_start < k {
+        let chunk_k = (k - src_start).min(SOURCE_STACK_CAP);
+        let mut chunk = algebra::reserved(chunk_k * p, "GRS shard parity chunk")?;
+        chunk.resize(chunk_k * p, Elem::<F>::ZERO);
+        for (out_idx, row) in vecs.iter().enumerate() {
+            for local in 0..chunk_k {
+                chunk[local * p + out_idx] = row[src_start + local];
+            }
+        }
+        chunks.push(ops::CoeffMatrix::from_source_major(chunk_k, p, &chunk));
+        src_start += chunk_k;
+    }
+    Ok((ChunkedMatrix { chunks }, vecs))
+}
+
+fn source_major_all<F: FieldBuffer>(
+    source_major: &[Elem<F>],
+    k: usize,
+    p: usize,
+) -> Result<PreparedRows<F>, Error> {
+    if p == 0 {
+        return Ok((ChunkedMatrix { chunks: Vec::new() }, Vec::new()));
+    }
+    let mut chunks = Vec::with_capacity(k.div_ceil(SOURCE_STACK_CAP));
+    let mut src_start = 0;
+    while src_start < k {
+        let chunk_k = (k - src_start).min(SOURCE_STACK_CAP);
+        let start = src_start * p;
+        let end = (src_start + chunk_k) * p;
+        chunks.push(ops::CoeffMatrix::from_source_major(
+            chunk_k,
+            p,
+            &source_major[start..end],
+        ));
+        src_start += chunk_k;
+    }
+    let mut vecs = algebra::reserved(p, "GRS shard parity rows")?;
+    for out_idx in 0..p {
+        let mut row = algebra::reserved(k, "GRS shard parity row")?;
+        for src in 0..k {
+            row.push(source_major[src * p + out_idx]);
+        }
+        vecs.push(row);
+    }
+    Ok((ChunkedMatrix { chunks }, vecs))
+}
+
+fn source_major_subset<F: FieldBuffer>(
+    source_major: &[Elem<F>],
+    k: usize,
+    total_p: usize,
+    subset_cols: &[usize],
+) -> Result<PreparedRows<F>, Error> {
+    let p = subset_cols.len();
+    if p == 0 {
+        return Ok((ChunkedMatrix { chunks: Vec::new() }, Vec::new()));
+    }
+    let mut chunks = Vec::with_capacity(k.div_ceil(SOURCE_STACK_CAP));
+    let mut src_start = 0;
+    while src_start < k {
+        let chunk_k = (k - src_start).min(SOURCE_STACK_CAP);
+        let mut chunk = algebra::reserved(chunk_k * p, "GRS shard parity chunk")?;
+        chunk.resize(chunk_k * p, Elem::<F>::ZERO);
+        for local in 0..chunk_k {
+            let src_row = &source_major[(src_start + local) * total_p..];
+            let dst_row = &mut chunk[local * p..(local + 1) * p];
+            for (dst, &col) in dst_row.iter_mut().zip(subset_cols) {
+                *dst = src_row[col];
+            }
+        }
+        chunks.push(ops::CoeffMatrix::from_source_major(chunk_k, p, &chunk));
+        src_start += chunk_k;
+    }
+    let mut vecs = algebra::reserved(p, "GRS shard parity rows")?;
+    for &col in subset_cols {
+        let mut row = algebra::reserved(k, "GRS shard parity row")?;
+        for src in 0..k {
+            row.push(source_major[src * total_p + col]);
+        }
+        vecs.push(row);
+    }
+    Ok((ChunkedMatrix { chunks }, vecs))
+}
+
 enum RecoveryBackend<F: FieldBuffer> {
     Additive(Box<dyn AdditiveRecovery<F>>),
     Dense {
@@ -573,7 +691,6 @@ enum RecoveryBackend<F: FieldBuffer> {
         surplus_rows: Vec<usize>,
         surplus_matrix: ChunkedMatrix<F>,
         surplus_vecs: Vec<Vec<Elem<F>>>,
-        rows: Vec<Vec<Elem<F>>>,
     },
 }
 
@@ -582,6 +699,7 @@ struct CachedRecovery<F: FieldBuffer> {
     info_set: Vec<usize>,
     erased: Vec<bool>,
     missing_rows: Vec<usize>,
+    has_surplus: bool,
     backend: RecoveryBackend<F>,
 }
 
@@ -674,6 +792,7 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
             Arc::ptr_eq(&c.code_identity, &code.identity)
                 && c.info_set == plan.information_set()
                 && c.erased == plan.erased
+                && (!plan.check_surplus || c.has_surplus)
         }) {
             return Ok(());
         }
@@ -689,10 +808,106 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
                 info_set: plan.information_set().to_vec(),
                 erased: plan.erased.clone(),
                 missing_rows,
+                has_surplus: true,
                 backend: RecoveryBackend::Additive(schedule),
             });
             return Ok(());
         }
+        let mut is_info = alloc::vec![false; n];
+        for &coord in plan.information_set() {
+            is_info[coord] = true;
+        }
+        let contiguous_info = contiguous_start(plan.information_set());
+        let surplus_rows: Vec<usize> = (0..n).filter(|&r| !plan.erased[r] && !is_info[r]).collect();
+        let (missing_matrix, missing_vecs, surplus_matrix, surplus_vecs, has_surplus) =
+            if let Some(map) = &plan.encoder.parity_map {
+                let missing_pos = sorted_positions(&map.parity_coords, &missing_rows);
+                let surplus_pos = sorted_positions(&map.parity_coords, &surplus_rows);
+                let (mm, mv) = unpack_parity_subset::<F>(map, k, &missing_pos)?;
+                let (sm, sv) = unpack_parity_subset::<F>(map, k, &surplus_pos)?;
+                (mm, mv, sm, sv, true)
+            } else if plan.check_surplus || surplus_rows.is_empty() {
+                let parity_all: Vec<usize> = (0..n).filter(|&r| !is_info[r]).collect();
+                if let Some(source_major) = plan.encoder.affine_source_major_for(&parity_all)? {
+                    if surplus_rows.is_empty() {
+                        let (mm, mv) = source_major_all::<F>(&source_major, k, parity_all.len())?;
+                        (
+                            mm,
+                            mv,
+                            ChunkedMatrix { chunks: Vec::new() },
+                            Vec::new(),
+                            true,
+                        )
+                    } else {
+                        let missing_pos = sorted_positions(&parity_all, &missing_rows);
+                        let surplus_pos = sorted_positions(&parity_all, &surplus_rows);
+                        let (mm, mv) = source_major_subset::<F>(
+                            &source_major,
+                            k,
+                            parity_all.len(),
+                            &missing_pos,
+                        )?;
+                        let (sm, sv) = source_major_subset::<F>(
+                            &source_major,
+                            k,
+                            parity_all.len(),
+                            &surplus_pos,
+                        )?;
+                        (mm, mv, sm, sv, true)
+                    }
+                } else {
+                    self.bind_recovery_probe(plan, n, k, &missing_rows, &surplus_rows)?
+                }
+            } else if let Some(source_major) =
+                plan.encoder.affine_source_major_for(&missing_rows)?
+            {
+                let (mm, mv) = source_major_all::<F>(&source_major, k, missing_rows.len())?;
+                (
+                    mm,
+                    mv,
+                    ChunkedMatrix { chunks: Vec::new() },
+                    Vec::new(),
+                    false,
+                )
+            } else {
+                self.bind_recovery_probe(plan, n, k, &missing_rows, &surplus_rows)?
+            };
+        self.recovery = Some(CachedRecovery {
+            code_identity: Arc::clone(&code.identity),
+            info_set: plan.information_set().to_vec(),
+            erased: plan.erased.clone(),
+            missing_rows,
+            has_surplus,
+            backend: RecoveryBackend::Dense {
+                is_info,
+                contiguous_info,
+                missing_matrix,
+                missing_vecs,
+                surplus_rows,
+                surplus_matrix,
+                surplus_vecs,
+            },
+        });
+        Ok(())
+    }
+    #[allow(clippy::type_complexity)]
+    fn bind_recovery_probe(
+        &mut self,
+        plan: &RecoveryPlan<'_, F>,
+        n: usize,
+        k: usize,
+        missing_rows: &[usize],
+        surplus_rows: &[usize],
+    ) -> Result<
+        (
+            ChunkedMatrix<F>,
+            Vec<Vec<Elem<F>>>,
+            ChunkedMatrix<F>,
+            Vec<Vec<Elem<F>>>,
+            bool,
+        ),
+        Error,
+    > {
         let area = k
             .checked_mul(n)
             .expect("GRS shard recovery: coefficient area overflow");
@@ -709,43 +924,23 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
             }
             message[source] = Elem::<F>::ZERO;
         }
-        let rows: Vec<Vec<Elem<F>>> = coefficients
-            .chunks_exact(k)
-            .map(|row| row.to_vec())
-            .collect();
-        let mut is_info = alloc::vec![false; n];
-        for &coord in plan.information_set() {
-            is_info[coord] = true;
-        }
-        let contiguous_info = contiguous_start(plan.information_set());
-        let missing_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &missing_rows);
+        let missing_matrix = ChunkedMatrix::from_source_major(&coefficients, k, missing_rows);
         let missing_vecs = missing_rows
             .iter()
             .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
             .collect();
-        let surplus_rows: Vec<usize> = (0..n).filter(|&r| !plan.erased[r] && !is_info[r]).collect();
-        let surplus_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &surplus_rows);
+        let surplus_matrix = ChunkedMatrix::from_source_major(&coefficients, k, surplus_rows);
         let surplus_vecs = surplus_rows
             .iter()
             .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
             .collect();
-        self.recovery = Some(CachedRecovery {
-            code_identity: Arc::clone(&code.identity),
-            info_set: plan.information_set().to_vec(),
-            erased: plan.erased.clone(),
-            missing_rows,
-            backend: RecoveryBackend::Dense {
-                is_info,
-                contiguous_info,
-                missing_matrix,
-                missing_vecs,
-                surplus_rows,
-                surplus_matrix,
-                surplus_vecs,
-                rows,
-            },
-        });
-        Ok(())
+        Ok((
+            missing_matrix,
+            missing_vecs,
+            surplus_matrix,
+            surplus_vecs,
+            true,
+        ))
     }
     fn bind_clean_screen(&mut self, code: &GrsCode<F>) -> Result<(), Error> {
         if self
@@ -758,28 +953,54 @@ impl<F: FieldBuffer> BatchWorkspace<F> {
         let n = code.length();
         let k = code.k;
         let info_indices: Vec<usize> = (0..k).collect();
-        let encoder = code.systematic(&info_indices)?;
-        let area = k
-            .checked_mul(n)
-            .expect("GRS clean screen: coefficient area overflow");
-        let mut coefficients = algebra::reserved(area, "GRS clean screen coefficients")?;
-        coefficients.resize(area, Elem::<F>::ZERO);
-        let mut message = alloc::vec![Elem::<F>::ZERO; k];
-        let mut word = alloc::vec![Elem::<F>::ZERO; n];
-        for source in 0..k {
-            message[source] = Elem::<F>::ONE;
-            encoder.encode_into(&message, &mut word, &mut self.scalar)?;
-            for (output, &coefficient) in word.iter().enumerate() {
-                coefficients[output * k + source] = coefficient;
-            }
-            message[source] = Elem::<F>::ZERO;
-        }
         let parity_rows: Vec<usize> = (k..n).collect();
-        let parity_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &parity_rows);
-        let parity_vecs = parity_rows
-            .iter()
-            .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
-            .collect();
+        let (parity_matrix, parity_vecs) = if code.infinity().is_none() {
+            let mut info_points = algebra::reserved(k, "GRS clean screen info points")?;
+            let mut parity_points = algebra::reserved(n - k, "GRS clean screen parity points")?;
+            for (i, point) in code.points.iter().enumerate() {
+                let ProjectivePoint::Finite(x) = *point else {
+                    unreachable!("checked no infinity point");
+                };
+                if i < k {
+                    info_points.push(x);
+                } else {
+                    parity_points.push(x);
+                }
+            }
+            let domain = EvaluationDomain::arbitrary(info_points.clone())?;
+            let source_major = encode::affine_parity_source_major(
+                code,
+                &info_indices,
+                &info_points,
+                &domain,
+                &parity_rows,
+                &parity_points,
+            )?;
+            source_major_all::<F>(&source_major, k, n - k)?
+        } else {
+            let encoder = code.systematic(&info_indices)?;
+            let area = k
+                .checked_mul(n)
+                .expect("GRS clean screen: coefficient area overflow");
+            let mut coefficients = algebra::reserved(area, "GRS clean screen coefficients")?;
+            coefficients.resize(area, Elem::<F>::ZERO);
+            let mut message = alloc::vec![Elem::<F>::ZERO; k];
+            let mut word = alloc::vec![Elem::<F>::ZERO; n];
+            for source in 0..k {
+                message[source] = Elem::<F>::ONE;
+                encoder.encode_into(&message, &mut word, &mut self.scalar)?;
+                for (output, &coefficient) in word.iter().enumerate() {
+                    coefficients[output * k + source] = coefficient;
+                }
+                message[source] = Elem::<F>::ZERO;
+            }
+            let parity_matrix = ChunkedMatrix::from_source_major(&coefficients, k, &parity_rows);
+            let parity_vecs = parity_rows
+                .iter()
+                .map(|&r| coefficients[r * k..(r + 1) * k].to_vec())
+                .collect();
+            (parity_matrix, parity_vecs)
+        };
         self.clean_screen = Some(CachedCleanScreen {
             code_identity: Arc::clone(&code.identity),
             info_indices,
@@ -1184,7 +1405,6 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
             surplus_rows,
             surplus_matrix,
             surplus_vecs,
-            rows,
         ) = match &cached.backend {
             RecoveryBackend::Additive(schedule) => {
                 if self.check_surplus {
@@ -1234,7 +1454,6 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
                 surplus_rows,
                 surplus_matrix,
                 surplus_vecs,
-                rows,
             } => (
                 is_info,
                 *contiguous_info,
@@ -1243,7 +1462,6 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
                 surplus_rows,
                 surplus_matrix,
                 surplus_vecs,
-                rows,
             ),
         };
         let all_ok = !self.check_surplus
@@ -1280,16 +1498,19 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
             return Ok(report);
         }
         workspace.row_buf.resize(bytes, 0);
+        let mut missing_idx = 0;
         for (row, dst) in out.iter_mut().enumerate() {
             if is_info[row] || !self.erased[row] {
                 ops::canonicalize_into::<F>(&mut workspace.row_buf, received[row]);
             } else {
+                debug_assert_eq!(cached.missing_rows[missing_idx], row);
                 eval_gather_row::<F>(
                     &mut workspace.row_buf,
-                    &rows[row],
+                    &missing_vecs[missing_idx],
                     received,
                     self.information_set(),
                 );
+                missing_idx += 1;
                 ops::canonicalize_assign::<F>(&mut workspace.row_buf);
             }
             for (col, &ok) in workspace.col_ok.iter().enumerate() {
@@ -1300,6 +1521,7 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
                 }
             }
         }
+        debug_assert_eq!(missing_idx, cached.missing_rows.len());
         report.failed_columns = workspace.col_ok.iter().filter(|&&ok| !ok).count();
         Ok(report)
     }
@@ -1346,49 +1568,51 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
         }
         workspace.bind_recovery(self)?;
         let cached = workspace.recovery.as_ref().expect("bound recovery");
-        let (contiguous_info, missing_matrix, surplus_rows, surplus_matrix, surplus_vecs, rows) =
-            match &cached.backend {
-                RecoveryBackend::Additive(schedule) => {
-                    if self.check_surplus {
-                        workspace.col_ok.resize(columns, true);
-                    }
-                    schedule.recover(
-                        received,
-                        bytes,
-                        self.check_surplus.then_some(&mut workspace.col_ok[..]),
-                        &mut workspace.additive_scratch,
-                        &mut |index, offset, row, mask| {
-                            let start = index * bytes + offset;
-                            write_masked::<F>(
-                                &mut missing_slab[start..start + row.len()],
-                                row,
-                                mask,
-                            );
-                        },
-                    );
-                    report.failed_columns = workspace.col_ok.iter().filter(|&&ok| !ok).count();
-                    if report.failed_columns == 0 {
-                        workspace.col_ok.clear();
-                    }
-                    return Ok(report);
+        let (
+            contiguous_info,
+            missing_matrix,
+            missing_vecs,
+            surplus_rows,
+            surplus_matrix,
+            surplus_vecs,
+        ) = match &cached.backend {
+            RecoveryBackend::Additive(schedule) => {
+                if self.check_surplus {
+                    workspace.col_ok.resize(columns, true);
                 }
-                RecoveryBackend::Dense {
-                    contiguous_info,
-                    missing_matrix,
-                    surplus_rows,
-                    surplus_matrix,
-                    surplus_vecs,
-                    rows,
-                    ..
-                } => (
-                    *contiguous_info,
-                    missing_matrix,
-                    surplus_rows,
-                    surplus_matrix,
-                    surplus_vecs,
-                    rows,
-                ),
-            };
+                schedule.recover(
+                    received,
+                    bytes,
+                    self.check_surplus.then_some(&mut workspace.col_ok[..]),
+                    &mut workspace.additive_scratch,
+                    &mut |index, offset, row, mask| {
+                        let start = index * bytes + offset;
+                        write_masked::<F>(&mut missing_slab[start..start + row.len()], row, mask);
+                    },
+                );
+                report.failed_columns = workspace.col_ok.iter().filter(|&&ok| !ok).count();
+                if report.failed_columns == 0 {
+                    workspace.col_ok.clear();
+                }
+                return Ok(report);
+            }
+            RecoveryBackend::Dense {
+                contiguous_info,
+                missing_matrix,
+                missing_vecs,
+                surplus_rows,
+                surplus_matrix,
+                surplus_vecs,
+                ..
+            } => (
+                *contiguous_info,
+                missing_matrix,
+                missing_vecs,
+                surplus_rows,
+                surplus_matrix,
+                surplus_vecs,
+            ),
+        };
         let all_ok = !self.check_surplus
             || check_rows_against_received::<F>(
                 surplus_matrix,
@@ -1418,10 +1642,10 @@ impl<F: FieldBuffer> RecoveryPlan<'_, F> {
             return Ok(report);
         }
         workspace.row_buf.resize(bytes, 0);
-        for (out_idx, &row) in cached.missing_rows.iter().enumerate() {
+        for (out_idx, missing_vec) in missing_vecs.iter().enumerate() {
             eval_gather_row::<F>(
                 &mut workspace.row_buf,
-                &rows[row],
+                missing_vec,
                 received,
                 self.information_set(),
             );
