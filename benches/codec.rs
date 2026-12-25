@@ -2,10 +2,12 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use fgf::{
     Elem, FieldBuffer, FieldElem, FiniteField,
-    binary::{Polynomial, RS},
+    binary::{Polynomial, RS, Rijndael16},
+    extension::Extension,
+    prime::{Goldilocks, Mersenne31},
 };
 use grs_codec::{
     batch::{BatchWorkspace, ColumnStatus, ShardEncoder},
@@ -17,6 +19,7 @@ use linear_code::{
 };
 
 type Gf256 = FiniteField<2, 8, Polynomial<RS>>;
+type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 
 fn bench_scalar_gf256(c: &mut Criterion) {
     let (n, k) = (255, 223);
@@ -176,5 +179,62 @@ fn bench_shards_gf256(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_scalar_gf256, bench_shards_gf256);
+fn bench_plan_for<F: FieldBuffer>(c: &mut Criterion, field_name: &str) {
+    for (n, k) in [(40usize, 32usize), (96, 64), (255, 223)] {
+        if (n as u128) > F::ORDER {
+            continue;
+        }
+        let code = GrsCode::<F>::indexed(n, k, false);
+        let info: Vec<usize> = (0..k).collect();
+        let redundancy = n - k;
+        let erased: Vec<usize> = (0..redundancy).map(|i| (i * n) / redundancy).collect();
+        let plan = code.recovery_plan(&erased, false).unwrap();
+        let received: Vec<Vec<u8>> = (0..n)
+            .map(|r| {
+                let mut buf = vec![0u8; F::BYTES];
+                let val = Elem::<F>::from_index(((r * 13 + 1) as u128) % F::ORDER).unwrap();
+                F::encode(&mut buf, val);
+                buf
+            })
+            .collect();
+        let received_refs: Vec<&[u8]> = received.iter().map(Vec::as_slice).collect();
+        let mut out_bufs: Vec<Vec<u8>> = (0..n).map(|_| vec![0u8; F::BYTES]).collect();
+
+        let mut group = c.benchmark_group(format!("grs_plan_{field_name}_{n}_{k}"));
+        group.bench_function("systematic", |b| {
+            b.iter(|| black_box(code.systematic(black_box(&info)).unwrap()));
+        });
+        group.bench_function("recovery_plan", |b| {
+            b.iter(|| black_box(code.recovery_plan(black_box(&erased), false).unwrap()));
+        });
+        group.bench_function("bind_recovery_cold", |b| {
+            b.iter_batched(
+                || BatchWorkspace::new(&code).unwrap(),
+                |mut ws| {
+                    let mut out_refs: Vec<&mut [u8]> =
+                        out_bufs.iter_mut().map(Vec::as_mut_slice).collect();
+                    plan.recover_shards_into(black_box(&received_refs), &mut out_refs, &mut ws)
+                        .unwrap();
+                    black_box(&out_bufs);
+                },
+                BatchSize::SmallInput,
+            );
+        });
+        group.finish();
+    }
+}
+
+fn bench_plan_construction(c: &mut Criterion) {
+    bench_plan_for::<Gf256>(c, "gf256");
+    bench_plan_for::<Gf16>(c, "gf16");
+    bench_plan_for::<Mersenne31>(c, "mersenne31");
+    bench_plan_for::<Goldilocks>(c, "goldilocks");
+}
+
+criterion_group!(
+    benches,
+    bench_scalar_gf256,
+    bench_shards_gf256,
+    bench_plan_construction
+);
 criterion_main!(benches);

@@ -8,10 +8,11 @@ use fgf::{
     Elem, FieldBuffer, FieldElem, FiniteField,
     binary::{BinaryField, Polynomial, RS, Rijndael16},
     extension::Extension,
+    prime::{Goldilocks, Mersenne31},
 };
 use grs_codec::{
-    batch::{BatchWorkspace, ShardEncoder},
-    code::GrsCode,
+    batch::{BatchWorkspace, ColumnStatus, ShardEncoder},
+    code::{GrsCode, ProjectivePoint},
     error::Error,
 };
 use linear_code::{code::Encoder, decode::UniqueDecoder};
@@ -412,4 +413,269 @@ fn prepared_scalar_parity_map_reordered_scaled_and_odd_char() {
         .map(|i| Elem::<Gf65521>::from_index(((i * 17) % 65520 + 1) as u128).unwrap())
         .collect();
     check_prepared_parity_map::<Gf65521>(64, 32, &info_65521, &scales_65521);
+}
+
+fn verify_cauchy_and_batch_paths<F: FieldBuffer>(
+    n: usize,
+    k: usize,
+    extended: bool,
+    erased: &[usize],
+    info_order: &[usize],
+    non_unit_scales: bool,
+) {
+    let finite = n - usize::from(extended);
+    let mut points = Vec::with_capacity(n);
+    for i in 0..finite {
+        points.push(ProjectivePoint::Finite(
+            Elem::<F>::from_index((i * 2 + 1) as u128 % F::ORDER).unwrap(),
+        ));
+    }
+    if extended {
+        points.push(ProjectivePoint::Infinity);
+    }
+    let scales: Vec<Elem<F>> = (0..n)
+        .map(|i| {
+            if non_unit_scales {
+                let raw = ((i * 5 + 3) as u128) % (F::ORDER - 1) + 1;
+                Elem::<F>::from_index(raw).unwrap()
+            } else {
+                Elem::<F>::ONE
+            }
+        })
+        .collect();
+    let code = GrsCode::<F>::new(points, scales, k).unwrap();
+    let sys = code.systematic(info_order).unwrap();
+    let mut scalar_ws = code.workspace().unwrap();
+    let cols = 4usize;
+    let shard_bytes = cols * F::BYTES;
+    let mut sources = vec![vec![0u8; shard_bytes]; k];
+    let mut expected_rows = vec![vec![0u8; shard_bytes]; n];
+    for col in 0..cols {
+        let msg: Vec<Elem<F>> = (0..k)
+            .map(|r| {
+                let idx = ((r * 19 + col * 37 + 5) as u128) % F::ORDER;
+                let elem = Elem::<F>::from_index(idx).unwrap();
+                F::encode(&mut sources[r][col * F::BYTES..(col + 1) * F::BYTES], elem);
+                elem
+            })
+            .collect();
+        let mut cw = vec![Elem::<F>::ZERO; n];
+        sys.encode_into(&msg, &mut cw, &mut scalar_ws).unwrap();
+        for (row, &val) in cw.iter().enumerate() {
+            F::encode(
+                &mut expected_rows[row][col * F::BYTES..(col + 1) * F::BYTES],
+                val,
+            );
+        }
+    }
+
+    // ShardEncoder::new matches scalar systematic encoder across all columns.
+    let src_refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+    let shard_enc = ShardEncoder::new(&sys).unwrap();
+    let mut encoded = vec![vec![0u8; shard_bytes]; n];
+    shard_enc.encode_into(
+        &src_refs,
+        &mut encoded
+            .iter_mut()
+            .map(Vec::as_mut_slice)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(encoded, expected_rows);
+
+    // Clean-column screen (bind_clean_screen) accepts clean shards and fixes corrupted ones.
+    let mut batch_ws = BatchWorkspace::new(&code).unwrap();
+    let enc_refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+    let mut clean_out = vec![vec![0u8; shard_bytes]; n];
+    let mut statuses = vec![ColumnStatus::NotProcessed; cols];
+    code.decode_shards_into(
+        &enc_refs,
+        &[],
+        &mut clean_out
+            .iter_mut()
+            .map(Vec::as_mut_slice)
+            .collect::<Vec<_>>(),
+        &mut statuses,
+        &mut batch_ws,
+    )
+    .unwrap();
+    assert_eq!(clean_out, encoded);
+    assert!(
+        statuses
+            .iter()
+            .all(|s| matches!(s, ColumnStatus::Decoded(r) if r.errors == 0 && r.erasures == 0))
+    );
+
+    // bind_recovery: unchecked first, then checked on the same workspace (exercises has_surplus
+    // invalidation when parity_map is absent), then surplus rejection on column 1.
+    let mut damaged = encoded.clone();
+    for &e in erased {
+        damaged[e].fill(0xAA);
+    }
+    let recv_refs: Vec<&[u8]> = damaged.iter().map(Vec::as_slice).collect();
+    let plan_unchecked = code.recovery_plan(erased, false).unwrap();
+    let plan_checked = code.recovery_plan(erased, true).unwrap();
+
+    let mut rec_unchecked = vec![vec![0x55u8; shard_bytes]; n];
+    plan_unchecked
+        .recover_shards_into(
+            &recv_refs,
+            &mut rec_unchecked
+                .iter_mut()
+                .map(Vec::as_mut_slice)
+                .collect::<Vec<_>>(),
+            &mut batch_ws,
+        )
+        .unwrap();
+    assert_eq!(rec_unchecked, encoded);
+
+    let mut rec_checked = vec![vec![0x33u8; shard_bytes]; n];
+    let rep = plan_checked
+        .recover_shards_into(
+            &recv_refs,
+            &mut rec_checked
+                .iter_mut()
+                .map(Vec::as_mut_slice)
+                .collect::<Vec<_>>(),
+            &mut batch_ws,
+        )
+        .unwrap();
+    assert_eq!(rep.failed_columns, 0);
+    assert_eq!(rec_checked, encoded);
+
+    let surplus =
+        (0..n).find(|i| !erased.contains(i) && !plan_checked.information_set().contains(i));
+    if let Some(s_idx) = surplus {
+        let mut bad = damaged.clone();
+        let corrupt = Elem::<F>::from_index(
+            (F::decode(&bad[s_idx][F::BYTES..2 * F::BYTES]).to_index() + 1) % F::ORDER,
+        )
+        .unwrap();
+        F::encode(&mut bad[s_idx][F::BYTES..2 * F::BYTES], corrupt);
+        let bad_refs: Vec<&[u8]> = bad.iter().map(Vec::as_slice).collect();
+        let mut out_bad = vec![vec![0x77u8; shard_bytes]; n];
+        let rep_bad = plan_checked
+            .recover_shards_into(
+                &bad_refs,
+                &mut out_bad
+                    .iter_mut()
+                    .map(Vec::as_mut_slice)
+                    .collect::<Vec<_>>(),
+                &mut batch_ws,
+            )
+            .unwrap();
+        assert_eq!(rep_bad.failed_columns, 1);
+        assert_eq!(batch_ws.recovery_failed_columns().collect::<Vec<_>>(), [1]);
+        for row in 0..n {
+            assert_eq!(
+                &out_bad[row][F::BYTES..2 * F::BYTES],
+                vec![0x77u8; F::BYTES].as_slice()
+            );
+            assert_eq!(&out_bad[row][..F::BYTES], &encoded[row][..F::BYTES]);
+        }
+
+        let mut sorted_erased = erased.to_vec();
+        sorted_erased.sort_unstable();
+        let mut slab = vec![0x66u8; erased.len() * shard_bytes];
+        let rep_slab = plan_checked
+            .recover_missing_contiguous_into(&bad_refs, &mut slab, &mut batch_ws)
+            .unwrap();
+        assert_eq!(rep_slab.failed_columns, 1);
+        for (idx, &e) in sorted_erased.iter().enumerate() {
+            let row_slice = &slab[idx * shard_bytes..(idx + 1) * shard_bytes];
+            assert_eq!(
+                &row_slice[F::BYTES..2 * F::BYTES],
+                vec![0x66u8; F::BYTES].as_slice()
+            );
+            assert_eq!(&row_slice[..F::BYTES], &encoded[e][..F::BYTES]);
+        }
+    }
+}
+
+fn verify_from_cauchy<F: FieldBuffer>(k: usize, rows: usize) {
+    let col_points: Vec<Elem<F>> = (0..k)
+        .map(|i| Elem::<F>::from_index((i + 1) as u128).unwrap())
+        .collect();
+    let row_points: Vec<Elem<F>> = (0..rows)
+        .map(|j| Elem::<F>::from_index((k + j + 1) as u128).unwrap())
+        .collect();
+    let col_scales: Vec<Elem<F>> = (0..k)
+        .map(|i| Elem::<F>::from_index(((i * 3 + 2) as u128) % (F::ORDER - 1) + 1).unwrap())
+        .collect();
+    let row_scales: Vec<Elem<F>> = (0..rows)
+        .map(|j| Elem::<F>::from_index(((j * 7 + 3) as u128) % (F::ORDER - 1) + 1).unwrap())
+        .collect();
+    let parity = structmat::Cauchy::<F>::from_points(&row_points, &col_points)
+        .unwrap()
+        .with_scales(&row_scales, &col_scales)
+        .unwrap();
+    let code = GrsCode::from_cauchy(&parity).unwrap();
+
+    // Verify exact multiplier equality against the documented representative formula.
+    for (i, &y) in col_points.iter().enumerate() {
+        let deriv: Elem<F> = col_points
+            .iter()
+            .enumerate()
+            .filter_map(|(l, &z)| (l != i).then_some(y - z))
+            .product();
+        assert_eq!(code.multipliers()[i], (col_scales[i] * deriv).inv());
+    }
+    for (j, &x) in row_points.iter().enumerate() {
+        let val: Elem<F> = col_points.iter().map(|&y| x - y).product();
+        assert_eq!(code.multipliers()[k + j], row_scales[j] / val);
+    }
+
+    let info: Vec<usize> = (0..k).collect();
+    let sys = code.systematic(&info).unwrap();
+    let mut ws = code.workspace().unwrap();
+    let msg: Vec<Elem<F>> = (0..k)
+        .map(|i| Elem::<F>::from_index(((i * 11 + 4) as u128) % F::ORDER).unwrap())
+        .collect();
+    let mut cw = vec![Elem::<F>::ZERO; k + rows];
+    sys.encode_into(&msg, &mut cw, &mut ws).unwrap();
+    assert_eq!(&cw[..k], msg.as_slice());
+    for j in 0..rows {
+        let expected: Elem<F> = (0..k).map(|i| parity.coefficient(j, i) * msg[i]).sum();
+        assert_eq!(cw[k + j], expected);
+    }
+}
+
+#[test]
+fn cauchy_direct_paths_match_across_char2_and_odd_char_fields() {
+    // Small affine systematic (parity_map present) with unordered info set and non-unit scales.
+    let info_20: Vec<usize> = (0..20).rev().collect();
+    let erased_8 = [1, 5, 9, 13, 17, 21, 25, 29];
+    verify_cauchy_and_batch_paths::<Gf256>(32, 20, false, &erased_8, &info_20, true);
+    verify_cauchy_and_batch_paths::<Gf16>(32, 20, false, &erased_8, &info_20, true);
+    verify_cauchy_and_batch_paths::<Mersenne31>(32, 20, false, &erased_8, &info_20, true);
+    verify_cauchy_and_batch_paths::<Goldilocks>(32, 20, false, &erased_8, &info_20, true);
+
+    // Projective (infinity present in both info_set and erased/fallback paths).
+    let info_proj: Vec<usize> = (0..20).map(|i| if i == 0 { 31 } else { i }).collect();
+    verify_cauchy_and_batch_paths::<Gf256>(32, 20, true, &[0, 5, 19, 31], &info_proj, true);
+    verify_cauchy_and_batch_paths::<Gf16>(32, 20, true, &[0, 5, 19, 31], &info_proj, true);
+    verify_cauchy_and_batch_paths::<Mersenne31>(32, 20, true, &[0, 5, 19, 31], &info_proj, true);
+    verify_cauchy_and_batch_paths::<Goldilocks>(32, 20, true, &[0, 5, 19, 31], &info_proj, true);
+
+    // Large affine Goldilocks exceeding MAX_PREPARED_PARITY_BYTES (65_536) so parity_map is None:
+    // logical_row = 200 * 8 = 1600, p = 60, total = 96_000 > 65_536.
+    // Exercises both Path C (unchecked, missing-only) and Path B (checked + full redundancy).
+    let info_large: Vec<usize> = (0..200).collect();
+    let partial_erased: Vec<usize> = (0..12).map(|i| i * 17 + 3).collect();
+    verify_cauchy_and_batch_paths::<Goldilocks>(
+        260,
+        200,
+        false,
+        &partial_erased,
+        &info_large,
+        true,
+    );
+    let full_erased: Vec<usize> = (200..260).collect();
+    verify_cauchy_and_batch_paths::<Goldilocks>(260, 200, false, &full_erased, &info_large, false);
+
+    // from_cauchy batch-invert exact parity across all four fields plus k=1, rows=0 boundary.
+    verify_from_cauchy::<Gf256>(12, 8);
+    verify_from_cauchy::<Gf16>(16, 12);
+    verify_from_cauchy::<Mersenne31>(16, 12);
+    verify_from_cauchy::<Goldilocks>(16, 12);
+    verify_from_cauchy::<Goldilocks>(1, 0);
 }

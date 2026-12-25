@@ -6,7 +6,7 @@ use crate::{
     syndrome::SyndromeDecoder,
 };
 use alloc::{sync::Arc, vec::Vec};
-use fgf::{Elem, FieldBuffer, FieldElem, ops};
+use fgf::{Elem, FieldBuffer, ops};
 use linear_code::code::{Code, Dimension, Encoder, Membership};
 use poly_ring::{
     eval::{DomainScratch, EvaluationDomain, MultipointScratch, evaluate_multipoint_into},
@@ -70,16 +70,21 @@ impl PreparedParityMap {
         evaluate_multipoint_into(&mut w_parity, &vanishing, parity_points, &mut scratch)?;
         let mut wp_info = algebra::reserved(k, "GRS info derivative eval")?;
         evaluate_multipoint_into(&mut wp_info, &derivative, info_points, &mut scratch)?;
-        let row_scales: Vec<Elem<F>> = parity_coords
-            .iter()
-            .zip(&w_parity)
-            .map(|(&coord, &wx)| code.scales[coord] * wx)
-            .collect();
-        let col_scales: Vec<Elem<F>> = information
-            .iter()
-            .zip(&wp_info)
-            .map(|(&coord, &wy)| (code.scales[coord] * wy).inv())
-            .collect();
+        let mut row_scales = algebra::reserved(p, "GRS prepared parity row scales")?;
+        row_scales.extend(
+            parity_coords
+                .iter()
+                .zip(&w_parity)
+                .map(|(&coord, &wx)| code.scales[coord] * wx),
+        );
+        let mut col_scales = algebra::reserved(k, "GRS prepared parity col scales")?;
+        col_scales.extend(
+            information
+                .iter()
+                .zip(&wp_info)
+                .map(|(&coord, &wy)| code.scales[coord] * wy),
+        );
+        algebra::invert_in_place(&mut col_scales, "GRS prepared parity col invert")?;
         let desc = Cauchy::from_points(parity_points, info_points)
             .expect("distinct GRS parity and info points")
             .with_scales(&row_scales, &col_scales)
@@ -121,6 +126,70 @@ impl PreparedParityMap {
             dst[coord] = ops::dot_product::<F>(row_bytes, packed);
         }
     }
+
+    /// Unpack one parity row (indexed into `parity_coords`) into `dst` (length `k`).
+    pub(crate) fn decode_row_into<F: FieldBuffer>(&self, row_idx: usize, dst: &mut [Elem<F>]) {
+        let k = self.logical_row / F::BYTES;
+        debug_assert_eq!(dst.len(), k);
+        let start = row_idx * self.padded_row;
+        let row_bytes = &self.rows[start..start + self.logical_row];
+        for (slot, lane) in dst.iter_mut().zip(row_bytes.chunks_exact(F::BYTES)) {
+            *slot = F::decode(lane);
+        }
+    }
+}
+
+/// Materialize the affine systematic map from `info_coords` to `target_coords`
+/// directly in source-major `(k × p)` order via the transposed scaled Cauchy
+/// matrix `(info_points, target_points)`. Negating the target scale axis turns
+/// `1 / (y_j - x_i)` into `1 / (x_i - y_j)` uniformly in both characteristic 2
+/// and odd characteristic.
+pub(crate) fn affine_parity_source_major<F: FieldBuffer>(
+    code: &GrsCode<F>,
+    info_coords: &[usize],
+    info_points: &[Elem<F>],
+    domain: &EvaluationDomain<F>,
+    target_coords: &[usize],
+    target_points: &[Elem<F>],
+) -> Result<Vec<Elem<F>>, Error> {
+    let k = info_coords.len();
+    let p = target_coords.len();
+    if p == 0 {
+        return Ok(Vec::new());
+    }
+    let area = k
+        .checked_mul(p)
+        .expect("GRS parity matrix: coefficient area overflow");
+    let vanishing = domain.vanishing_polynomial()?;
+    let derivative = vanishing.formal_derivative()?;
+    let mut scratch = MultipointScratch::new();
+    let mut w_target = algebra::reserved(p, "GRS target vanishing eval")?;
+    evaluate_multipoint_into(&mut w_target, &vanishing, target_points, &mut scratch)?;
+    let mut wp_info = algebra::reserved(k, "GRS info derivative eval")?;
+    evaluate_multipoint_into(&mut wp_info, &derivative, info_points, &mut scratch)?;
+    let mut neg_target_scales = algebra::reserved(p, "GRS target Cauchy scales")?;
+    neg_target_scales.extend(
+        target_coords
+            .iter()
+            .zip(&w_target)
+            .map(|(&coord, &wx)| -(code.scales[coord] * wx)),
+    );
+    let mut info_scales = algebra::reserved(k, "GRS info Cauchy scales")?;
+    info_scales.extend(
+        info_coords
+            .iter()
+            .zip(&wp_info)
+            .map(|(&coord, &wy)| code.scales[coord] * wy),
+    );
+    algebra::invert_in_place(&mut info_scales, "GRS info scale batch invert")?;
+    let desc = Cauchy::from_points(info_points, target_points)
+        .expect("distinct GRS info and target points")
+        .with_scales(&info_scales, &neg_target_scales)
+        .expect("nonzero GRS scales and derivatives");
+    let mut source_major = algebra::reserved(area, "GRS affine parity source major")?;
+    source_major.resize(area, Elem::<F>::ZERO);
+    desc.materialize_into(&mut source_major);
+    Ok(source_major)
 }
 
 #[derive(Debug)]
@@ -557,6 +626,40 @@ impl<'a, F: FieldBuffer> SystematicEncoder<'a, F> {
             *value = word[index];
         }
         Ok(())
+    }
+    pub(crate) fn affine_source_major_for(
+        &self,
+        targets: &[usize],
+    ) -> Result<Option<Vec<Elem<F>>>, Error> {
+        if self.infinity.is_some() {
+            return Ok(None);
+        }
+        let Some(domain) = &self.domain else {
+            return Ok(None);
+        };
+        let mut target_points = algebra::reserved(targets.len(), "GRS target points")?;
+        for &coord in targets {
+            match self.code.points[coord] {
+                ProjectivePoint::Finite(x) => target_points.push(x),
+                ProjectivePoint::Infinity => return Ok(None),
+            }
+        }
+        let mut info_points = algebra::reserved(self.information.len(), "GRS info points")?;
+        for &coord in &self.information {
+            match self.code.points[coord] {
+                ProjectivePoint::Finite(x) => info_points.push(x),
+                ProjectivePoint::Infinity => return Ok(None),
+            }
+        }
+        affine_parity_source_major(
+            self.code,
+            &self.information,
+            &info_points,
+            domain,
+            targets,
+            &target_points,
+        )
+        .map(Some)
     }
     pub(crate) fn polynomial(
         &self,

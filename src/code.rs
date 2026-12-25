@@ -233,8 +233,9 @@ impl<F: Field> GrsCode<F> {
     pub fn from_cauchy(parity: &structmat::Cauchy<F>) -> Result<Self, Error> {
         let k = parity.cols();
         assert!(k > 0, "GrsCode::from_cauchy: empty information set");
-        let mut points = Vec::with_capacity(k + parity.rows());
-        let mut scales = Vec::with_capacity(points.capacity());
+        let total = k + parity.rows();
+        let mut points = crate::algebra::reserved(total, "GrsCode::from_cauchy points")?;
+        let mut scales = crate::algebra::reserved(total, "GrsCode::from_cauchy scales")?;
         for (i, &y) in parity.col_points().iter().enumerate() {
             let derivative: Elem<F> = parity
                 .col_points()
@@ -243,12 +244,16 @@ impl<F: Field> GrsCode<F> {
                 .filter_map(|(j, &z)| (i != j).then_some(y - z))
                 .product();
             points.push(ProjectivePoint::Finite(y));
-            scales.push((parity.col_scales()[i] * derivative).inv());
+            scales.push(parity.col_scales()[i] * derivative);
         }
-        for (j, &x) in parity.row_points().iter().enumerate() {
+        for &x in parity.row_points() {
             let value: Elem<F> = parity.col_points().iter().map(|&y| x - y).product();
             points.push(ProjectivePoint::Finite(x));
-            scales.push(parity.row_scales()[j] / value);
+            scales.push(value);
+        }
+        crate::algebra::invert_in_place(&mut scales, "GrsCode::from_cauchy invert")?;
+        for (scale, &row_scale) in scales[k..].iter_mut().zip(parity.row_scales()) {
+            *scale *= row_scale;
         }
         Self::new(points, scales, k)
     }
