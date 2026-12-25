@@ -2,8 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
 ### Changed
 
+- Migrated integration tests to `wchannel v0.2.1`.
 - Added shifted complete-coset additive recovery, contiguous-output shard fast paths, single-backend recovery caching (`RecoveryBackend`), bounded prepared affine Cauchy parity maps for scalar systematic encoding and erasure recovery, and 64-byte padded syndrome/Chien buffers with lane-parallel Forney evaluation; refreshed `BENCHMARKS.md`.
 - Produced scaled-Cauchy recovery coefficients directly in source-major order via transposed Cauchy descriptors and existing row-combination helpers, avoiding temporary inverse transposition during recovery binding. [#13](https://github.com/nanithefkuc/grs-codec/issues/13).
 
